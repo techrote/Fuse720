@@ -719,7 +719,7 @@ impl std::error::Error for Error {}
 pub struct SolveOptions {
     /// Convergence tolerance relative to the sketch size: every residual
     /// (in millimetres, angles scaled by the sketch size) must be below
-    /// `tolerance * size`.
+    /// `tolerance * size`. Must be finite and strictly positive.
     pub tolerance: f64,
     /// Iteration limit of one Newton/Levenberg-Marquardt run.
     pub max_iterations: usize,
@@ -750,7 +750,8 @@ pub enum SolveStatus {
     /// contradiction was detected where the iterations ended. (A distance
     /// larger than the geometry allows is usually told as `Conflicting`:
     /// the constraints depend on each other where the solve ends.) The
-    /// affected parts are left where they were.
+    /// affected parts are left where they were. Nonfinite numerical
+    /// input is also refused with this status rather than a conflict.
     NotConverged,
 }
 
@@ -770,7 +771,8 @@ pub struct SolveResult {
     pub status: SolveStatus,
     /// Iterations of the longest run (over independent parts and steps).
     pub iterations: usize,
-    /// Largest remaining residual in millimetres.
+    /// Largest remaining residual in millimetres. Infinity indicates
+    /// invalid numerical input or a nonfinite evaluated residual.
     pub residual: f64,
     /// Contradicting constraint sets when the status is `Conflicting`.
     pub conflicts: Vec<Dependency>,

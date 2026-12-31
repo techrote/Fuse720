@@ -248,6 +248,8 @@ impl System {
     }
 
     /// Adds a free point (2 degrees of freedom).
+    /// The solve refuses nonfinite coordinates; this constructor remains
+    /// infallible so callers can repair or remove an invalid imported point.
     pub fn add_point(&mut self, x: f64, y: f64) -> PointId {
         PointId(self.new_point(x, y, false) as u32)
     }
@@ -860,6 +862,9 @@ impl System {
     /// Fixed points are fixed where they are when a solve starts.
     pub fn set_point(&mut self, p: PointId, xy: [f64; 2]) -> Result<(), Error> {
         let d = self.pd(self.pidx(p)?);
+        if !xy.iter().all(|v| v.is_finite()) {
+            return Err(Error::InvalidValue("a coordinate is not finite"));
+        }
         self.params[d.x] = xy[0];
         self.params[d.y] = xy[1];
         Ok(())
@@ -878,6 +883,9 @@ impl System {
     pub fn set_radius(&mut self, e: EntityId, radius: f64) -> Result<(), Error> {
         match *self.ent(e)? {
             EntityData::Circle { r, .. } => {
+                if !radius.is_finite() {
+                    return Err(Error::InvalidValue("radius is not finite"));
+                }
                 self.params[r] = radius;
                 Ok(())
             }
@@ -903,6 +911,9 @@ impl System {
     pub fn set_minor_radius(&mut self, e: EntityId, radius: f64) -> Result<(), Error> {
         match *self.ent(e)? {
             EntityData::Ellipse { b, .. } | EntityData::EllipticalArc { b, .. } => {
+                if !radius.is_finite() {
+                    return Err(Error::InvalidValue("minor radius is not finite"));
+                }
                 self.params[b] = radius;
                 Ok(())
             }
@@ -1107,6 +1118,31 @@ impl System {
         let c: Vec<V2<f64>> = ctrl.iter().map(|&p| self.xy(p)).collect();
         let v = basis.eval(&c, t, 0).p;
         Some([v.x, v.y])
+    }
+
+    /// Check live unknowns before preparation, including hidden curve and
+    /// relation parameters. Removed entities leave tombstoned columns; an
+    /// old invalid column must not prevent an otherwise repaired sketch.
+    pub(crate) fn finite_live_parameters(&self) -> bool {
+        let finite = |g: usize| self.params[g].is_finite() && self.weights[g].is_finite();
+        self.points
+            .iter()
+            .flatten()
+            .all(|p| finite(p.x) && finite(p.y))
+            && self.entities.iter().flatten().all(|r| match &r.data {
+                EntityData::Circle { r, .. } => finite(*r),
+                EntityData::Ellipse { b, .. } => finite(*b),
+                EntityData::EllipticalArc { b, ts, te, .. } => {
+                    finite(*b) && finite(*ts) && finite(*te)
+                }
+                EntityData::Fitted { free, .. } => {
+                    free.iter().flatten().flatten().all(|g| finite(*g))
+                }
+                _ => true,
+            })
+            && self
+                .live_constraints()
+                .all(|(_, rec)| rec.params.iter().all(|g| finite(*g)))
     }
 
     /// Characteristic size of the sketch: the diagonal of the bounding box of

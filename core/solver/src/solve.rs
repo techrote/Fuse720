@@ -113,7 +113,24 @@ pub(crate) fn evaluate(
 }
 
 fn max_abs(v: &[f64]) -> f64 {
-    v.iter().fold(0.0, |m, x| m.max(x.abs()))
+    // f64::max ignores NaN. An invalid residual must not disappear from
+    // the convergence test (e.g. a sum of residuals containing only NaNs).
+    v.iter().fold(0.0, |m, x| {
+        if x.is_finite() {
+            m.max(x.abs())
+        } else {
+            f64::INFINITY
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn nonfinite_residual_is_never_discarded() {
+    assert_eq!(max_abs(&[2.0, -4.0, 1.0]), 4.0);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(max_abs(&[0.0, invalid, 1.0]), f64::INFINITY);
+    }
 }
 
 fn norm2(v: &[f64]) -> f64 {
@@ -335,6 +352,13 @@ pub(crate) fn lm_damped(
     let mut iterations = 0;
     for it in 0..ctx.max_iterations {
         let res = max_abs(&work.f);
+        if !res.is_finite() || !ctx.tol.is_finite() {
+            return Run {
+                converged: false,
+                iterations: it,
+                residual: res,
+            };
+        }
         if res <= target {
             return Run {
                 converged: true,
@@ -434,7 +458,7 @@ pub(crate) fn lm_damped(
     }
     let res = max_abs(&work.f);
     Run {
-        converged: res <= ctx.tol,
+        converged: res.is_finite() && ctx.tol.is_finite() && res <= ctx.tol,
         iterations,
         residual: res,
     }
@@ -628,7 +652,7 @@ pub(crate) fn drag_toward(
     ctx.eqs.evaluate(comp, params, ctx.scale, &mut work.f, None);
     let res = max_abs(&work.f);
     Run {
-        converged: res <= ctx.tol,
+        converged: res.is_finite() && ctx.tol.is_finite() && res <= ctx.tol,
         iterations,
         residual: res,
     }
@@ -872,7 +896,29 @@ impl System {
         self.run(opts, goals)
     }
 
+    /// Invalid numerical input is not a constraint conflict. No geometry
+    /// has been committed; the caller may repair the bad edit and retry.
+    fn invalid_numerics() -> SolveResult {
+        SolveResult {
+            status: SolveStatus::NotConverged,
+            iterations: 0,
+            residual: f64::INFINITY,
+            conflicts: Vec::new(),
+            degenerate: Vec::new(),
+        }
+    }
+
     fn run(&mut self, opts: &SolveOptions, goals: &[DragGoal]) -> SolveResult {
+        if !self.finite_live_parameters()
+            || !opts.tolerance.is_finite()
+            || opts.tolerance <= 0.0
+            || goals.iter().any(|g| match g {
+                DragGoal::Point { target, .. } => !target.iter().all(|v| v.is_finite()),
+                DragGoal::Radius { target, .. } => !target.is_finite(),
+            })
+        {
+            return Self::invalid_numerics();
+        }
         let classes = self.point_classes();
         let (dir_conflicts, _) = direction::check(self, &classes);
         if !dir_conflicts.is_empty() {
@@ -1098,6 +1144,9 @@ impl System {
     ) -> SolveResult {
         let scale = self.scale();
         let tol = opts.tolerance * scale;
+        if !scale.is_finite() || !tol.is_finite() || tol <= 0.0 {
+            return Self::invalid_numerics();
+        }
         let goal_params = self.goal_params(goals);
         // Goals on unknowns without equations move freely.
         for &(g, t) in &goal_params {
@@ -1415,7 +1464,7 @@ impl System {
                 unsolved.push(k);
                 // Explain the failure at the least-squares point, then put the
                 // component back where it was.
-                let found: Vec<Dependency> = if explain {
+                let found: Vec<Dependency> = if explain && run.residual.is_finite() {
                     let deps = analysis::component_dependencies(
                         &eqs, comp, &params, scale, &mut work, false,
                     );
@@ -1574,9 +1623,15 @@ impl System {
 
     /// Largest residual of the current geometry (millimetres).
     pub fn residual(&mut self) -> f64 {
+        if !self.finite_live_parameters() {
+            return f64::INFINITY;
+        }
+        let scale = self.scale();
+        if !scale.is_finite() {
+            return f64::INFINITY;
+        }
         self.ensure_prepared();
         let prep = self.prepared.as_ref().expect("prepared");
-        let scale = self.scale();
         let mut res: f64 = 0.0;
         for comp in &prep.comps {
             let mut f = vec![0.0; comp.eqs.len()];
