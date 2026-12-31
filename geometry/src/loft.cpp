@@ -20,6 +20,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepTools.hxx>
@@ -45,6 +46,7 @@
 #include "circle_starts.hpp"
 #include "framed_copies.hpp"
 #include "history.hpp"
+#include "hollow_correspondence.hpp"
 #include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/cancel.hpp"
 #include "mitcad/geometry/query.hpp"
@@ -549,6 +551,98 @@ ShapePtr hollow_loft(const LoftSpec& spec) {
   return cut_opening(lofted(outside, false, split.outside_numbers), lofted(opening, false, split.opening_numbers));
 }
 
+// Strict correspondence is explicit, not inferred from loop order: a repeated
+// or absent segment key is a refusal, including a key of the outside itself.
+// Build all standalone cutter solids before changing the outer result. A
+// single failed path refuses the transaction; no partly filled loft escapes.
+ShapePtr matched_hollow_loft(const LoftSpec& spec) {
+  const std::size_t count = spec.sections.size();
+  const std::string sections = sections_listed(count);
+  if (count < 2 || !spec.solid || spec.keep_opening || spec.closed || !spec.centerline.empty() ||
+      !spec.rails.empty() || !spec.matches.empty() || spec.start.kind != LoftEnd::Kind::Free ||
+      spec.end.kind != LoftEnd::Kind::Free) {
+    throw std::invalid_argument(sections +
+                                ": strict hollow loft needs open solid sketch sections, free ends and no rails, center line or separate matching points");
+  }
+  LoftSpec outside = spec;
+  outside.hollow_loop_matches.clear();
+  std::vector<LoftSpec> openings(spec.hollow_loop_matches.size(), outside);
+  detail::HollowSectionKeys keys;
+  for (std::size_t i = 0; i < count; ++i) {
+    const LoftSection& section = spec.sections[i];
+    if (section.kind != LoftSection::Kind::Region || section.region.loops.size() < 2) {
+      throw std::invalid_argument("section " + std::to_string(i + 1) + ": strict hollow loft needs a region with holes");
+    }
+    // Validate the original region as a whole before detaching its loops.
+    const ProfileFace profile = make_profile(section.frame, section.region);
+    if (profile.pinched || !BRepCheck_Analyzer(profile.face).IsValid()) {
+      throw std::invalid_argument("section " + std::to_string(i + 1) + ": invalid or pinched hollow profile");
+    }
+    std::vector<std::vector<std::string>> loop_keys;
+    for (const Loop& loop : section.region.loops) {
+      std::vector<std::string> segment_keys;
+      for (const Segment& segment : loop.segments) {
+        segment_keys.push_back(segment.name);
+      }
+      loop_keys.push_back(segment_keys);
+    }
+    keys.push_back(loop_keys);
+    outside.sections[i].region.loops.resize(1);
+  }
+  const auto map = detail::hollow_correspondence(keys, spec.hollow_loop_matches);
+  for (std::size_t h = 0; h < openings.size(); ++h) {
+    for (std::size_t i = 0; i < count; ++i) {
+      openings[h].sections[i].region.loops = {spec.sections[i].region.loops[map[h][i]]};
+    }
+  }
+  const ShapePtr outer = lofted(outside, false);
+  std::vector<ShapePtr> cutters;
+  // Compare the hole solids with side faces only; contact with the two
+  // section cap planes is intentional. Missing cap identity refuses rather
+  // than silently guessing which faces may be touched.
+  const auto start = outer->find_faces(face_name(spec.feature, "start", outside.sections.front().region.name));
+  const auto end = outer->find_faces(face_name(spec.feature, "end", outside.sections.back().region.name));
+  if (start.size() != 1 || end.size() != 1 || start.front() == end.front()) {
+    throw std::runtime_error("strict hollow loft could not identify its end caps");
+  }
+  const auto separated = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    BRepExtrema_DistShapeShape distance(a, b);
+    return distance.IsDone() && distance.NbSolution() > 0 && !distance.InnerSolution() &&
+           distance.Value() > Precision::Confusion();
+  };
+  for (const LoftSpec& opening : openings) {
+    const ShapePtr hole = lofted(opening, false);
+    for (int i = 0; i < outer->face_count(); ++i) {
+      if (i != start.front() && i != end.front() && !separated(hole->occt(), outer->face(i))) {
+        throw std::invalid_argument("a strict hollow opening reaches the outer wall");
+      }
+    }
+    for (const ShapePtr& prior : cutters) {
+      if (!separated(hole->occt(), prior->occt())) {
+        throw std::invalid_argument("strict hollow openings overlap or touch");
+      }
+    }
+    cutters.push_back(hole);
+  }
+  ShapePtr hollow = outer;
+  const double whole = detail::closed_volume_of(outer->occt());
+  if (!std::isfinite(whole) || whole <= 0.0) {
+    throw std::runtime_error("strict hollow loft needs a finite positive outside volume");
+  }
+  for (const ShapePtr& hole : cutters) {
+    const double before = detail::closed_volume_of(hollow->occt());
+    const ShapePtr cut = cut_opening(hollow, hole);
+    const double removed = before - detail::closed_volume_of(cut->occt());
+    const double requested = detail::closed_volume_of(hole->occt());
+    if (!std::isfinite(removed) || !std::isfinite(requested) || requested <= 0.0 ||
+        std::abs(removed - requested) > std::max(1.0e-7, 1.0e-8 * whole)) {
+      throw std::invalid_argument("a strict hollow opening leaves its outer solid");
+    }
+    hollow = cut;
+  }
+  return hollow;
+}
+
 // The loft through the sections; `walls` (Keep Opening, mitcad#5928): one
 // of opening_loft's two, two face sections skinned with their walls
 // (SkinSection::walls) whatever their ends. `numbers`: the matches' numbers
@@ -970,6 +1064,9 @@ ShapePtr opening_loft(const LoftSpec& spec) {
 } // namespace
 
 ShapePtr loft(const LoftSpec& spec) {
+  if (!spec.hollow_loop_matches.empty()) {
+    return detail::run("loft", [&] { return matched_hollow_loft(spec); });
+  }
   if (spec.keep_opening) {
     return opening_loft(spec);
   }

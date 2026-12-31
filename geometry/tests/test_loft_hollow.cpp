@@ -186,6 +186,103 @@ void test_holes_left_out() {
   }
 }
 
+// Fuse720 opt-in strict correspondence: reordered loops and independent
+// sketch keys are not a reason to cross passages. The original legacy
+// tests above/below continue to exercise the empty-correspondence behavior.
+void test_strict_correspondence() {
+  // Three circular sections at different elevations. Deliberately reorder
+  // just the middle region's holes.
+  const auto section = [](int id, double z, double outer_r, double x, double ar, double br, bool reverse) {
+    Region a = round_region(id + 1, ar);
+    Region b = round_region(id + 2, br);
+    a.loops[0].segments[0].center = gp_Pnt2d(-x, 0);
+    b.loops[0].segments[0].center = gp_Pnt2d(x, 0);
+    Region outer = round_region(id, outer_r);
+    return region_at(z, reverse ? ring(ring(outer, b), a) : ring(ring(outer, a), b));
+  };
+  g::LoftSpec spec;
+  spec.feature = "F5";
+  spec.sections = {section(100, 0, 22, 8, 3, 2, false), section(200, 15, 19, 7, 4, 2.5, true),
+                   section(300, 40, 24, 9, 3.5, 3, false)};
+  spec.hollow_loop_matches = {{"c101", "c201", "c301"}, {"c102", "c202", "c302"}};
+  for (const bool ruled : {true, false}) {
+    spec.ruled = ruled;
+    const ShapePtr body = g::loft(spec);
+    CHECK(BRepCheck_Analyzer(body->occt()).IsValid());
+    CHECK(count_of(body->occt(), TopAbs_SOLID) == 1);
+    if (ruled) {
+      // Analytic sum of circular frusta, less the two independent paths.
+      CHECK_NEAR_TOL(g::volume(*body), 53785.37524809172, 1e-3);
+    }
+    for (const double z : {0.01, 5.0, 14.99, 15.0, 15.01, 25.0, 39.99}) {
+      for (const double x : {-8.0, 8.0}) {
+        BRepClass3d_SolidClassifier classifier(body->occt(), gp_Pnt(x, 0, z), 1e-7);
+        CHECK(classifier.State() == TopAbs_OUT);
+      }
+      BRepClass3d_SolidClassifier web(body->occt(), gp_Pnt(0, 0, z), 1e-7);
+      CHECK(web.State() == TopAbs_IN);
+    }
+    for (const auto& [role, key] : {std::pair<const char*, const char*>{"start", "r{c100}"},
+                                   {"end", "r{c300}"}}) {
+      const auto caps = body->find_faces(g::face_name(spec.feature, role, key));
+      CHECK(caps.size() == 1);
+      if (caps.size() == 1) {
+        CHECK(count_of(body->face(caps.front()), TopAbs_WIRE) == 3);
+      }
+    }
+    g::LoftSpec reversed = spec;
+    std::swap(reversed.hollow_loop_matches[0], reversed.hollow_loop_matches[1]);
+    const ShapePtr other = g::loft(reversed);
+    CHECK_NEAR_TOL(g::volume(*other), g::volume(*body), 1e-3);
+    g::LoftSpec one = spec;
+    one.hollow_loop_matches.pop_back();
+    one.sections[0].region.loops.erase(one.sections[0].region.loops.begin() + 2);
+    one.sections[1].region.loops.erase(one.sections[1].region.loops.begin() + 1);
+    one.sections[2].region.loops.erase(one.sections[2].region.loops.begin() + 2);
+    const ShapePtr single = g::loft(one);
+    CHECK(BRepCheck_Analyzer(single->occt()).IsValid());
+    CHECK(count_of(single->occt(), TopAbs_SOLID) == 1);
+    BRepClass3d_SolidClassifier open(single->occt(), gp_Pnt(-8, 0, 5), 1e-7);
+    BRepClass3d_SolidClassifier filled(single->occt(), gp_Pnt(8, 0, 5), 1e-7);
+    CHECK(open.State() == TopAbs_OUT);
+    CHECK(filled.State() == TopAbs_IN);
+    g::LoftSpec missing = spec;
+    missing.hollow_loop_matches.pop_back();
+    CHECK(throws_with([&] { g::loft(missing); }, "unmatched hollow opening"));
+    g::LoftSpec repeated = spec;
+    repeated.hollow_loop_matches[1] = repeated.hollow_loop_matches[0];
+    CHECK(throws_with([&] { g::loft(repeated); }, "ambiguous or repeated hole segment"));
+    g::LoftSpec crossed = spec;
+    std::swap(crossed.hollow_loop_matches[0][1], crossed.hollow_loop_matches[1][1]);
+    CHECK(throws_with([&] { g::loft(crossed); }, "overlap or touch"));
+    g::LoftSpec malformed = spec;
+    malformed.hollow_loop_matches[0].pop_back();
+    CHECK(throws_with([&] { g::loft(malformed); }, "one segment per section"));
+    // Tangent openings and outer-wall contact must not produce a partial
+    // solid. Earlier profile validation may also refuse them.
+    g::LoftSpec touching = spec;
+    for (std::size_t i = 0; i < touching.sections.size(); ++i) {
+      auto& loops = touching.sections[i].region.loops;
+      Segment& a = loops[i == 1 ? 2 : 1].segments[0];
+      Segment& b = loops[i == 1 ? 1 : 2].segments[0];
+      a.center = gp_Pnt2d(-2, 0);
+      b.center = gp_Pnt2d(2, 0);
+      a.radius = b.radius = 2;
+    }
+    CHECK(throws_with([&] { g::loft(touching); }, ""));
+    g::LoftSpec outside = spec;
+    for (std::size_t i = 0; i < outside.sections.size(); ++i) {
+      auto& loops = outside.sections[i].region.loops;
+      Segment& hole = loops[i == 1 ? 2 : 1].segments[0];
+      hole.center = gp_Pnt2d(loops[0].segments[0].radius - hole.radius, 0);
+      loops[i == 1 ? 1 : 2].segments[0].center = gp_Pnt2d(-8, 0);
+    }
+    CHECK(throws_with([&] { g::loft(outside); }, ""));
+    // Rebuild the last valid edit after the refused candidates.
+    CHECK_NEAR_TOL(g::volume(*g::loft(spec)), g::volume(*body), 1e-3);
+  }
+}
+
 void test_refusals() {
   const Region bottom = ring(round_region(1, 20), round_region(2, 15));
   const Region top = ring(round_region(1, 12), round_region(2, 10));
@@ -210,6 +307,7 @@ MITCAD_BUNDLED_TEST(loft_hollow) {
   test::guarded("circle rings", test::test_circles);
   test::guarded("holes left out", test::test_holes_left_out);
   test::guarded("refusals", test::test_refusals);
+  test::guarded("strict hole correspondence", test::test_strict_correspondence);
   if (test::failures == 0) {
     std::puts("test_loft_hollow: all checks passed");
   }
