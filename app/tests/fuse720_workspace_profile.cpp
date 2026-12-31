@@ -15,6 +15,18 @@ int main() {
   assert(workspaceProfile("B") == WorkspaceProfile::B);
   assert(workspaceProfile("C") == WorkspaceProfile::A);
   assert(workspaceProfile("invalid") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("", "") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("A", "") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("B", "") == WorkspaceProfile::B);
+  assert(launchWorkspaceProfile("C", "") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("B", "A") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("A", "B") == WorkspaceProfile::B);
+  assert(launchWorkspaceProfile("B", "C") == WorkspaceProfile::A);
+  assert(launchWorkspaceProfile("B", "invalid") == WorkspaceProfile::A);
+  assert(workspaceProfile(workspaceProfileName(WorkspaceProfile::A)) == WorkspaceProfile::A);
+  assert(workspaceProfile(workspaceProfileName(WorkspaceProfile::B)) == WorkspaceProfile::B);
+  assert(std::string_view(workspaceProfileSettingsKey) != layoutSettingsKey(WorkspaceProfile::A));
+  assert(std::string_view(workspaceProfileSettingsKey) != layoutSettingsKey(WorkspaceProfile::B));
   assert(std::string_view(layoutSettingsKey(WorkspaceProfile::A)) == "commandLayout/user");
   assert(std::string_view(layoutSettingsKey(WorkspaceProfile::B)) != layoutSettingsKey(WorkspaceProfile::A));
   assert(std::string_view(legacyPinsGroup(WorkspaceProfile::A)) == "toolbarPins");

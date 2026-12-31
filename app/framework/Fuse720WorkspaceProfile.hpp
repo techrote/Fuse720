@@ -13,6 +13,18 @@ constexpr WorkspaceProfile workspaceProfile(std::string_view name) {
   return name == "B" ? WorkspaceProfile::B : WorkspaceProfile::A;
 }
 
+constexpr const char* workspaceProfileName(WorkspaceProfile profile) {
+  return profile == WorkspaceProfile::B ? "B" : "A";
+}
+
+// A nonempty launch override wins, even if unrecognized. Invalid values have
+// always fallen back to A; a normal launch (no override) uses the preference.
+constexpr WorkspaceProfile launchWorkspaceProfile(std::string_view saved, std::string_view overrideName) {
+  return workspaceProfile(overrideName.empty() ? saved : overrideName);
+}
+
+inline constexpr const char* workspaceProfileSettingsKey = "fuse720/workspaceProfile";
+
 constexpr const char* layoutSettingsKey(WorkspaceProfile profile) {
   return profile == WorkspaceProfile::B ? "fuse720/profileB/commandLayout/user" : "commandLayout/user";
 }

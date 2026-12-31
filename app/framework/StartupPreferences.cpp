@@ -19,6 +19,9 @@ std::vector<StartupPreference> differingStartupPreferences(const StartupPreferen
   if (a.language != b.language) {
     differing.push_back(StartupPreference::Language);
   }
+  if (a.workspaceProfile != b.workspaceProfile) {
+    differing.push_back(StartupPreference::WorkspaceProfile);
+  }
   if (a.interfaceSize != b.interfaceSize) {
     differing.push_back(StartupPreference::InterfaceSize);
   }
@@ -61,6 +64,8 @@ QString startupPreferenceId(StartupPreference preference) {
   switch (preference) {
   case StartupPreference::Language:
     return QStringLiteral("language");
+  case StartupPreference::WorkspaceProfile:
+    return QStringLiteral("workspace profile");
   case StartupPreference::InterfaceSize:
     return QStringLiteral("interface size");
   case StartupPreference::TextSize:

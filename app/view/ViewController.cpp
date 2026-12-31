@@ -2575,6 +2575,23 @@ void ViewController::showPreferences(const QString& page, const QString& query, 
   languageNote->setWordWrap(true);
   generalForm->addRow(tr("&Language:"), languageChoice);
   generalForm->addRow(QString(), languageNote);
+  // Profile choice is restart-scoped, like the language. Do not swap toolbar
+  // storage while a window or a pending layout customization still uses it.
+  auto* profileChoice = new QComboBox;
+  profileChoice->setObjectName(QStringLiteral("preferencesFuse720Profile"));
+  profileChoice->addItem(tr("A — Original"), QStringLiteral("A"));
+  profileChoice->addItem(tr("B — Modeling workflow"), QStringLiteral("B"));
+  profileChoice->setCurrentIndex(std::max(0, profileChoice->findData(
+      QString::fromLatin1(fuse720::workspaceProfileName(fuse720::savedWorkspaceProfile())))));
+  profileChoice->setToolTip(tr("Choose the workspace presentation for the next normal launch; commands and designs stay the same."));
+  const QString activeProfile = QString::fromLatin1(fuse720::workspaceProfileName(fuse720::activeWorkspaceProfile()));
+  auto* profileNote = new QLabel(fuse720::workspaceProfileOverride().isEmpty()
+      ? tr("Active profile: %1. Takes effect when MitCad starts again. Each profile keeps its own toolbar and pins.").arg(activeProfile)
+      : tr("Active profile: %1 (launch override). The saved choice applies on a launch without FUSE720_UI_PROFILE.").arg(activeProfile));
+  profileNote->setObjectName(QStringLiteral("preferencesFuse720ProfileNote"));
+  profileNote->setWordWrap(true);
+  generalForm->addRow(tr("Workspace profile:"), profileChoice);
+  generalForm->addRow(QString(), profileNote);
   auto* autosave = new QCheckBox(tr("&Save recovery data every"));
   autosave->setObjectName(QStringLiteral("autosaveEnabled"));
   autosave->setChecked(general->autosave);
@@ -7615,13 +7632,20 @@ void ViewController::showPreferences(const QString& page, const QString& query, 
              newDesignMaterial, startAction, warnAfterDrag,
              cacheBox, updatesBox, slicerBox, remoteBox, renderWorker,
              renderDevice, debugLog, debugLogApplied, texturesBox, agentsBox, chatBox, fontsBox, layoutChoice,
-             layoutApplied, themeChoice, languageChoice] {
+             layoutApplied, themeChoice, languageChoice, profileChoice] {
     // The interface language (mitcad#1460): saved for the next starts.
     const QString language = languageChoice->currentData().toString();
     if (language != languagePreference()) {
       setLanguagePreference(language);
       qDebug().noquote() << QStringLiteral("Preferences: language %1 (at the next start; this run: %2)")
                                 .arg(language.isEmpty() ? QStringLiteral("automatic") : language, interfaceLanguage());
+    }
+    const auto nextProfile = fuse720::workspaceProfile(profileChoice->currentData().toString().toStdString());
+    if (nextProfile != fuse720::savedWorkspaceProfile()) {
+      fuse720::saveWorkspaceProfile(nextProfile);
+      qDebug().noquote() << QStringLiteral("Preferences: workspace profile %1 (next normal launch; this run: %2)")
+                                .arg(QString::fromLatin1(fuse720::workspaceProfileName(nextProfile)),
+                                     QString::fromLatin1(fuse720::workspaceProfileName(fuse720::activeWorkspaceProfile())));
     }
     // Font folders for sketch text (mitcad#473).
     const QStringList fontFolders = fontsBox->chosen();
@@ -8094,6 +8118,7 @@ void ViewController::showPreferences(const QString& page, const QString& query, 
     }
     connect(themeChoice, &QComboBox::currentIndexChanged, host, changed);
     connect(languageChoice, &QComboBox::currentIndexChanged, host, changed);
+    connect(profileChoice, &QComboBox::currentIndexChanged, host, changed);
     for (QCheckBox* box : {autosave, debugLog}) {
       connect(box, &QCheckBox::toggled, host, changed);
     }
@@ -8645,6 +8670,9 @@ void ViewController::askStartupRestart() {
       switch (preference) {
       case StartupPreference::Language:
         names << tr("Language");
+        break;
+      case StartupPreference::WorkspaceProfile:
+        names << tr("Workspace profile");
         break;
       case StartupPreference::InterfaceSize:
         names << tr("Interface size");

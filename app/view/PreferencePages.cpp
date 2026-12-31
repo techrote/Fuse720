@@ -80,7 +80,7 @@ const std::vector<PreferencePage>& allPreferencePages() {
       // Work
       {"general", QT_TRANSLATE_NOOP("View", "General"), "work", "settings", "gearshape", "",
        QT_TRANSLATE_NOOP("View", "The language, what MitCad does when it starts, and how designs open"),
-       "language start startup start_page quit tabs windows open_designs ctrl_tab switch order"},
+       "language start startup start_page quit tabs windows open_designs ctrl_tab switch order workspace profile fuse720"},
       {"design", QT_TRANSLATE_NOOP("View", "Design"), "work", "design", "cube.transparent", "square.and.pencil",
        QT_TRANSLATE_NOOP("View", "Units, import tolerance, what command panels start with and show, and picking"),
        "general display units inch new design preset tolerance import temperature fahrenheit celsius decimal "
@@ -267,6 +267,8 @@ const std::vector<PreferenceRowPlace>& preferenceRowPlaces() {
       // The form "general".
       {"preferencesLanguage", "general", "Language"},
       {"preferencesLanguageNote", "general", "Language"},
+      {"preferencesFuse720Profile", "general", "Start and quit"},
+      {"preferencesFuse720ProfileNote", "general", "Start and quit"},
       {"text:&Save recovery data every", "files", "Recovery"},
       {"text:Recovery folder:", "files", "Recovery"},
       {"importTolerance", "design", "Import"},

@@ -921,6 +921,7 @@ int runApplication(int argc, char* argv[]) {
   // What this run started with of the preferences read only at a start
   // (mitcad#3008): a change in Preferences is compared with it to ask
   // whether to restart.
+  (void)mitcad::fuse720::activeWorkspaceProfile();
   mitcad::rememberStartupPreferences(mitcad::savedStartupPreferences());
   // What a restart keeps of this run's arguments (framework/Restart.hpp): its
   // settings, not its start actions nor --chrome.

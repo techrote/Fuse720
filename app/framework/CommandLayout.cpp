@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CommandLayout.hpp"
-#include "Fuse720WorkspaceProfile.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 
 #include <algorithm>
 #include <initializer_list>
@@ -30,16 +30,8 @@ const QString kMenuPrefix = QStringLiteral("menu");
 const QString kDefaultResource = QStringLiteral(":/layout/default.json");
 int s_loadCount = 0;
 
-// A launch-scoped workspace profile; an unknown profile (including C) falls
-// back to the inherited A. Freeze it before any settings read so toolbar
-// customizations cannot cross profiles during the process.
-fuse720::WorkspaceProfile activeWorkspaceProfile() {
-  static const auto profile = fuse720::workspaceProfile(qgetenv("FUSE720_UI_PROFILE").constData());
-  return profile;
-}
-
 void applyWorkspaceProfile(CommandLayout& layout) {
-  const auto profile = activeWorkspaceProfile();
+  const auto profile = fuse720::activeWorkspaceProfile();
   if (profile == fuse720::WorkspaceProfile::A) {
     return;
   }
@@ -1984,11 +1976,11 @@ CommandLayoutStore& CommandLayoutStore::instance() {
 int CommandLayoutStore::loadCount() { return s_loadCount; }
 
 QString CommandLayoutStore::settingsKey() {
-  return QString::fromLatin1(fuse720::layoutSettingsKey(activeWorkspaceProfile()));
+  return QString::fromLatin1(fuse720::layoutSettingsKey(fuse720::activeWorkspaceProfile()));
 }
 
 QString CommandLayoutStore::oldPinsGroup() {
-  return QString::fromLatin1(fuse720::legacyPinsGroup(activeWorkspaceProfile()));
+  return QString::fromLatin1(fuse720::legacyPinsGroup(fuse720::activeWorkspaceProfile()));
 }
 
 bool CommandLayoutStore::migratePins() {
