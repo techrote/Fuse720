@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <optional>
 #include <set>
 
@@ -375,6 +376,43 @@ bool is_complete_circular_rim(const Shape& body, const std::vector<int>& edges, 
     }
   } catch (const Standard_Failure&) { return false; }
   return detail::complete_circular_rim(arcs, angular_tolerance);
+}
+
+std::vector<int> find_complete_named_circular_rim(
+    const Shape& body, const gp_Circ& reference, const std::array<std::string, 2>& incident_names,
+    double linear_tolerance, double angular_tolerance) {
+  const CheckedOperation check("named circular rim inspection");
+  if (incident_names[0].empty() || incident_names[1].empty() || incident_names[0] == incident_names[1]) return {};
+  std::array<int, 2> faces{-1, -1};
+  // Exact raw names, not find_faces()'s semantic matching/numbered fallback.
+  // If a name occurs on even one additional or aliased face, fail closed.
+  for (int f = 0; f < body.face_count(); ++f) {
+    const auto& names = body.face_names(f);
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+      if (std::find(names.begin(), names.end(), incident_names[i]) == names.end()) continue;
+      if (faces[i] != -1 || names.size() != 1) return {};
+      faces[i] = f;
+    }
+  }
+  if (faces[0] < 0 || faces[1] < 0 || faces[0] == faces[1]) return {};
+  try {
+    std::array<std::set<int>, 2> edges;
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+      for (TopExp_Explorer it(body.face(faces[i]), TopAbs_EDGE); it.More(); it.Next()) {
+        const int index = body.edge_index(it.Current());
+        if (index < 0) return {};
+        edges[i].insert(index);
+      }
+    }
+    std::vector<int> shared;
+    std::set_intersection(edges[0].begin(), edges[0].end(), edges[1].begin(), edges[1].end(),
+                          std::back_inserter(shared));
+    if (is_complete_circular_rim(body, shared, reference, incident_names, linear_tolerance, angular_tolerance))
+      return shared;
+  } catch (const Standard_Failure&) {
+    return {};
+  }
+  return {};
 }
 
 } // namespace mitcad::geometry

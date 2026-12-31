@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "bridge/edge_continuity.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <Standard_Failure.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -96,6 +101,36 @@ rust::Vec<EdgeContinuityInfo> edge_continuity(const geometry::Shape& shape, rust
       info.points.push_back(p.Z());
     }
     out.push_back(std::move(info));
+  }
+  return out;
+}
+
+rust::Vec<std::uint32_t> inspect_named_circular_rim(const geometry::Shape& shape,
+                                                   const NamedCircularRimInput& input) {
+  rust::Vec<std::uint32_t> out;
+  // Normalize by maximum component before constructing gp_Dir; finite but
+  // extreme supplied normals must not overflow the OCCT direction norm.
+  if (!std::isfinite(input.radius) || input.radius <= 0 || !std::isfinite(input.linear_tolerance) ||
+      input.linear_tolerance <= 0 || !std::isfinite(input.angular_tolerance) ||
+      input.angular_tolerance <= 0 || input.angular_tolerance >= 1e-3 ||
+      input.radius <= input.linear_tolerance) return out;
+  double scale = 0;
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (!std::isfinite(input.center[i]) || !std::isfinite(input.normal[i])) return out;
+    scale = std::max(scale, std::abs(input.normal[i]));
+  }
+  if (scale == 0) return out;
+  const std::array<std::string, 2> faces{std::string(input.first_face), std::string(input.second_face)};
+  try {
+    const gp_Pnt center(input.center[0], input.center[1], input.center[2]);
+    const gp_Dir normal(input.normal[0] / scale, input.normal[1] / scale, input.normal[2] / scale);
+    const gp_Circ circle(gp_Ax2(center, normal), input.radius);
+    const auto edges = geometry::find_complete_named_circular_rim(
+        shape, circle, faces, input.linear_tolerance, input.angular_tolerance);
+    out.reserve(edges.size());
+    for (const int edge : edges) out.push_back(static_cast<std::uint32_t>(edge));
+  } catch (const Standard_Failure&) {
+    return {};
   }
   return out;
 }

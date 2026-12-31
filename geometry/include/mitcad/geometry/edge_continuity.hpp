@@ -106,4 +106,13 @@ bool is_complete_circular_rim(const Shape& body, const std::vector<int>& edges, 
                               const std::array<std::string, 2>& incident_names, double linear_tolerance = 1e-6,
                               double angular_tolerance = 1e-8);
 
+// Resolve a full circular interface on the already-bound immutable body. Both
+// exact face names must denote distinct single native faces, each with a sole
+// name. Collect ALL shared native edges (not a nearest/subset guess), and
+// return them in index order only when the entire analytic rim validates.
+// Empty means unresolved. Indices are local to this exact shape revision.
+std::vector<int> find_complete_named_circular_rim(
+    const Shape& body, const gp_Circ& reference, const std::array<std::string, 2>& incident_names,
+    double linear_tolerance = 1e-6, double angular_tolerance = 1e-8);
+
 } // namespace mitcad::geometry

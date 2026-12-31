@@ -34,6 +34,19 @@ pub mod ffi {
         points: Vec<f64>,
     }
 
+    /// Explicit analytic reference for the already-bound body, never a nearest
+    /// edge search. Names are exact native singleton face provenance. Lengths
+    /// use the geometry kernel's mm and angles radians.
+    struct NamedCircularRimInput {
+        center: [f64; 3],
+        normal: [f64; 3],
+        radius: f64,
+        first_face: String,
+        second_face: String,
+        linear_tolerance: f64,
+        angular_tolerance: f64,
+    }
+
     unsafe extern "C++" {
         include!("bridge/edge_continuity.hpp");
         include!("bridge/trycatch.hpp");
@@ -50,5 +63,13 @@ pub mod ffi {
             faces: &[String],
             params: &ContinuityParams,
         ) -> Result<Vec<EdgeContinuityInfo>>;
+
+        /// Returns the whole confirmed rim's native zero-based edge indices,
+        /// or empty when unresolved/invalid/ambiguous. This is inspection only;
+        /// a model consumer must bind body UID and reject stale shape revisions.
+        fn inspect_named_circular_rim(
+            shape: &Shape,
+            input: &NamedCircularRimInput,
+        ) -> Result<Vec<u32>>;
     }
 }
