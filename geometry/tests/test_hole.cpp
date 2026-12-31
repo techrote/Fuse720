@@ -6,7 +6,11 @@
 #include <optional>
 #include <string>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <TopoDS_Edge.hxx>
 #include <gp_Ax1.hxx>
@@ -16,6 +20,7 @@
 #include "check.hpp"
 #include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/faceops.hpp"
 #include "mitcad/geometry/hole.hpp"
 #include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/reference.hpp"
@@ -538,6 +543,109 @@ void test_to_next() {
   CHECK(throws_with([&] { hole_tool(spec); }, "no material ahead"));
 }
 
+// Fuse720 enclosure coupon: actual per-face shell followed by four blind
+// bores and separate lid with four counterdrills. Independent reference:
+// fuse720_counterdrill_shell_oracle.py (square coupon, not rounded enclosure).
+void test_fuse720_counterdrill_shell() {
+  struct Dimensions {
+    double w, h, base_h, floor, lid_h, seat_depth;
+  };
+  constexpr double wall = 8, pilot = 1.65, blind = 7;
+  constexpr double shank = 1.8, seat = 3.5, cone = 1.6;
+  const double full_angle = 2 * std::atan((seat - shank) / cone);
+  const Dimensions variants[] = {
+      {100, 70, 16, 3, 5, 0.4},
+      {112, 76, 19, 4, 5, 0.4},
+      {112, 76, 19, 4, 6, 0.6},
+  };
+  for (const Dimensions& p : variants) {
+    const ShapePtr blank = extrude("F10", {rectangle(1, 0, 0, p.w, p.h)}, 0, p.base_h);
+    ShellSpec shell_spec;
+    shell_spec.faces = {end_cap("F10", 1)};
+    shell_spec.inside = wall;
+    shell_spec.own = {{start_cap("F10", 1), p.floor, 0}};
+    const ShapePtr housing = shell("F11", *blank, shell_spec);
+    const double shell_expected = p.w * p.h * p.base_h -
+        (p.w - 2 * wall) * (p.h - 2 * wall) * (p.base_h - p.floor);
+    CHECK_NEAR_TOL(volume(*housing), shell_expected, 1e-9);
+    CHECK(solids(*housing).size() == 1 && BRepCheck_Analyzer(housing->occt()).IsValid());
+    CHECK(faces_named(*housing, "F11:offset(" + start_cap("F10", 1) + ")") == 1);
+
+    HoleSpec pilots;
+    pilots.feature = "F12";
+    pilots.diameter = 2 * pilot;
+    pilots.depth = blind;
+    pilots.flat = true;
+    HoleSpec seats;
+    seats.feature = "F14";
+    seats.type = HoleType::Counterdrill;
+    seats.diameter = 2 * shank;
+    seats.counterbore_diameter = 2 * seat;
+    seats.counterbore_depth = p.seat_depth;
+    seats.countersink_angle = full_angle;
+    seats.extent = HoleExtent::ThroughAll;
+    const ShapePtr lid = extrude("F13", {rectangle(5, 0, 0, p.w, p.h)},
+                                 p.base_h, p.base_h + p.lid_h);
+    seats.bodies = {lid};
+    for (double x : {wall / 2, p.w - wall / 2}) {
+      for (double y : {14.0, p.h - 14}) {
+        pilots.positions.emplace_back(gp_Pnt(x, y, p.base_h), gp_Dir(0, 0, -1));
+        seats.positions.emplace_back(gp_Pnt(x, y, p.base_h + p.lid_h), gp_Dir(0, 0, -1));
+      }
+    }
+    const ShapePtr pilot_tool = hole_tool(pilots);
+    const ShapePtr seat_tool = hole_tool(seats);
+    CHECK(solids(*pilot_tool).size() == 4 && solids(*seat_tool).size() == 4);
+    const BooleanResult base_result = boolean(BooleanOp::Cut, {housing.get()}, *pilot_tool);
+    const BooleanResult lid_result = boolean(BooleanOp::Cut, {lid.get()}, *seat_tool);
+    CHECK(base_result.pieces.size() == 1 && lid_result.pieces.size() == 1);
+    if (base_result.pieces.size() != 1 || lid_result.pieces.size() != 1) {
+      continue;
+    }
+    const Shape& base = *base_result.pieces.front().shape;
+    const Shape& cover = *lid_result.pieces.front().shape;
+    const double seat_volume = kPi * (seat * seat * p.seat_depth +
+        cone * (seat * seat + seat * shank + shank * shank) / 3 +
+        shank * shank * (p.lid_h - p.seat_depth - cone));
+    CHECK_NEAR_TOL(volume(base), shell_expected - 4 * kPi * pilot * pilot * blind, 1e-9);
+    CHECK_NEAR_TOL(volume(cover), p.w * p.h * p.lid_h - 4 * seat_volume, 1e-9);
+    CHECK(BRepCheck_Analyzer(base.occt()).IsValid() && BRepCheck_Analyzer(cover.occt()).IsValid());
+    CHECK(solids(base).size() == 1 && solids(cover).size() == 1);
+    for (int i = 0; i < 4; ++i) {
+      const std::string prefix = "F14:hole" + std::to_string(i);
+      CHECK(faces_named(cover, prefix + ".cbore_wall") == 1);
+      CHECK(faces_named(cover, prefix + ".cdrill") == 1);
+      CHECK(faces_named(cover, prefix + ".wall") == 1);
+      CHECK(cover.find_faces(prefix + ".tip").empty());
+      CHECK(cover.find_edges(edge(prefix + ".cbore_wall", prefix + ".cdrill")).size() == 1);
+      CHECK(cover.find_edges(edge(prefix + ".cdrill", prefix + ".wall")).size() == 1);
+      CHECK(faces_named(base, "F12:hole" + std::to_string(i) + ".tip") == 1);
+    }
+    CHECK(edge_names_unique(base) && edge_names_unique(cover));
+
+    BRepAlgoAPI_Common common(base.occt(), cover.occt());
+    CHECK(common.IsDone());
+    if (common.IsDone() && !common.Shape().IsNull()) {
+      GProp_GProps mass;
+      BRepGProp::VolumeProperties(common.Shape(), mass);
+      CHECK(std::abs(mass.Mass()) < 1e-7);
+    }
+    HoleSpec impossible = seats;
+    impossible.extent = HoleExtent::Distance;
+    impossible.depth = p.seat_depth + cone / 2;
+    CHECK(throws_with([&] { hole_tool(impossible); }, "shallower than the hole"));
+    impossible = seats;
+    impossible.counterbore_diameter = seats.diameter;
+    CHECK(throws_with([&] { hole_tool(impossible); }, "wider than the hole"));
+
+    // A failed tool calculation is not a document rollback test. Verify
+    // only that the previous valid facade inputs remain unchanged.
+    CHECK_NEAR_TOL(volume(*housing), shell_expected, 1e-9);
+    CHECK_NEAR_TOL(volume(*lid), p.w * p.h * p.lid_h, 1e-9);
+    CHECK_NEAR_TOL(volume(cover), p.w * p.h * p.lid_h - 4 * seat_volume, 1e-9);
+  }
+}
+
 } // namespace
 
 void hole_tests() {
@@ -550,6 +658,7 @@ void hole_tests() {
   guarded("test_print_bridging", test_print_bridging);
   guarded("test_follow_target", test_follow_target);
   guarded("test_to_next", test_to_next);
+  guarded("test_fuse720_counterdrill_shell", test_fuse720_counterdrill_shell);
 }
 
 } // namespace test
