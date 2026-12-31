@@ -44,33 +44,42 @@ fn wall(s: &mut RigidSystem, members: usize, grounded: bool) {
 }
 
 /// The answers of the whole system, body by body, as they are defined.
-fn asked_whole(s: &RigidSystem) -> (Vec<usize>, Vec<bool>) {
+/// Independent whole-system queries retain all joints, not only connected
+/// sets. Subtract the common all-held nullity from each own-body query:
+/// internal motion-value gauges are not part of any body's freedom.
+fn asked_whole(s: &RigidSystem) -> (usize, Vec<usize>, Vec<bool>) {
     let scale = s.size(&[]);
+    let joints: Vec<usize> = (0..s.joints.len()).collect();
     let freedom = |held: &dyn Fn(usize) -> bool| {
-        let mut s = s.clone();
-        for (b, body) in s.bodies.iter_mut().enumerate() {
-            body.fixed |= held(b);
-        }
-        let (n, rank, _, _) = s.rank(Mode::Joints, scale);
-        n - rank
+        let free: Vec<usize> = s
+            .bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(b, body)| (!body.fixed && !held(b)).then_some(b))
+            .collect();
+        s.freedom_of(&joints, &free, scale)
     };
     let all = freedom(&|_| false);
-    s.bodies
+    let gauge = freedom(&|_| true);
+    let (dof, mobile) = s
+        .bodies
         .iter()
         .enumerate()
         .map(|(b, body)| {
             if body.fixed {
                 return (0, false);
             }
-            let own = freedom(&|other| other != b);
+            let own = freedom(&|other| other != b).saturating_sub(gauge);
             (own, own > 0 || freedom(&|other| other == b) < all)
         })
-        .unzip()
+        .unzip();
+    (all.saturating_sub(gauge), dof, mobile)
 }
 
 fn assert_as_whole(s: &RigidSystem) {
     let a = s.analyze();
-    let (dof, mobile) = asked_whole(s);
+    let (all, dof, mobile) = asked_whole(s);
+    assert_eq!(a.dof, all, "{a:?}");
     assert_eq!(a.body_dof, dof, "{a:?}");
     assert_eq!(a.body_mobile, mobile, "{a:?}");
 }

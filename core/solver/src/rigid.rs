@@ -755,7 +755,8 @@ impl RigidResult {
 /// motions the joints allow) where the bodies are.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RigidAnalysis {
-    /// Of all bodies together.
+    /// Instantaneous physical freedom of all bodies together, excluding
+    /// joint-coordinate gauges that move none of them.
     pub dof: usize,
     /// Of each body with the others held where they are; 0 when fixed.
     pub body_dof: Vec<usize>,
@@ -1094,6 +1095,55 @@ impl Equations for RigidEquations {
 
     fn bounds(&self, var: usize) -> Option<(f64, f64)> {
         self.bounds[var]
+    }
+}
+
+// Rank-only queries in which one or both sides of a frame have been held
+// can expose rows containing just roundoff in the joint values. Normalizing
+// such a row to unit length manufactures a constraint at a singular chart.
+// Keep the existing weighted metric and dependency tolerance for every
+// substantive row; discard only all-held frame rows beneath a roundoff floor.
+// The solve equations and conflict/redundancy diagnostics remain unchanged.
+struct MobilityRankEquations<'a> {
+    inner: &'a RigidEquations,
+    first_value: usize,
+}
+
+impl Equations for MobilityRankEquations<'_> {
+    fn evaluate(
+        &self,
+        comp: &Component,
+        params: &[f64],
+        scale: f64,
+        f: &mut [f64],
+        jac: Option<&mut Rows>,
+    ) {
+        let Some(jac) = jac else {
+            self.inner.evaluate(comp, params, scale, f, None);
+            return;
+        };
+        self.inner.evaluate(comp, params, scale, f, Some(jac));
+        for block in &self.inner.blocks {
+            if !matches!(block.kind, BlockKind::Frames(_))
+                || block.vars.iter().any(|&v| v < self.first_value)
+            {
+                continue;
+            }
+            for row in block.row..block.row + block.rows {
+                let (cols, values) = jac.row(row);
+                let norm = cols
+                    .iter()
+                    .zip(values)
+                    .fold(0.0_f64, |n, (&c, &v)| n.hypot(v * comp.dcol[c].sqrt()));
+                if norm <= 64.0 * f64::EPSILON * VALUE_WEIGHT.sqrt() {
+                    jac.val[jac.ptr[row]..jac.ptr[row + 1]].fill(0.0);
+                }
+            }
+        }
+    }
+
+    fn bounds(&self, var: usize) -> Option<(f64, f64)> {
+        self.inner.bounds(var)
     }
 }
 
@@ -2244,8 +2294,26 @@ impl RigidSystem {
         if part.joints.is_empty() || unknowns == 0 {
             return unknowns;
         }
-        let (n, rank, _, _) = part.rank(Mode::Joints, scale);
-        n - rank
+        let layout = part.layout();
+        let eqs = part.equations(&layout, &part.centres(), Mode::Joints);
+        #[cfg(test)]
+        RANKED_ROWS.with(|r| r.set(r.get() + eqs.rows));
+        let comp = eqs.component(layout.n, part.weights(&layout, scale));
+        let params = part.params(&layout);
+        let mut work = Work::new(&comp);
+        let mobility_eqs = MobilityRankEquations {
+            inner: &eqs,
+            first_value: layout.value_col.first().copied().unwrap_or(layout.n),
+        };
+        let a = analysis::component_dependencies(
+            &mobility_eqs,
+            &comp,
+            &params,
+            scale,
+            &mut work,
+            false,
+        );
+        layout.n - a.rank
     }
 
     /// What of the motions that the joints `joints` leave the bodies `free`
@@ -2963,14 +3031,37 @@ impl RigidSystem {
                 set_of[j] = at;
             }
         }
-        // What each leaves with every body held (values of motions that
-        // repeat each other where the bodies are): part of every body's
-        // freedom with the others held.
+        // What each leaves with every body held is coordinate-only freedom,
+        // not mobility of any body. Quotient it out of the complete and
+        // per-body nullities (rank-nullity of projection onto body motion).
         let held: Vec<usize> = sets
             .iter()
             .map(|joints| self.freedom_of(joints, &[], scale))
             .collect();
         let held_all: usize = held.iter().sum();
+        // A fixed-only frame can have a roundoff-only row even in the
+        // complete system. When a gauge exists, use the same mobility
+        // metric for the complete projection as for the held subqueries.
+        // Ordinary (nongauged) assembly analysis has no extra rank query.
+        let complete_joints: Vec<usize> = if held_all != 0 {
+            (0..self.joints.len()).collect()
+        } else {
+            Vec::new()
+        };
+        let complete_free: Vec<usize> = if held_all != 0 {
+            self.bodies
+                .iter()
+                .enumerate()
+                .filter_map(|(b, body)| (!body.fixed).then_some(b))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let full_mobility = if held_all != 0 {
+            self.freedom_of(&complete_joints, &complete_free, scale)
+        } else {
+            n - rank
+        };
         // The sets with a joint on each free body.
         let mut on_body: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.bodies.len()];
         for (j, rec) in self.joints.iter().enumerate() {
@@ -2995,8 +3086,9 @@ impl RigidSystem {
                     return 0;
                 }
                 let on: Vec<usize> = on_body[b].iter().copied().collect();
-                let elsewhere = held_all - on.iter().map(|&s| held[s]).sum::<usize>();
-                self.freedom_of(&joints_of(&on), &[b], scale) + elsewhere
+                let coordinate_only = on.iter().map(|&s| held[s]).sum::<usize>();
+                self.freedom_of(&joints_of(&on), &[b], scale)
+                    .saturating_sub(coordinate_only)
             })
             .collect();
         // The sets that free bodies hang together, a linkage each: the
@@ -3029,6 +3121,28 @@ impl RigidSystem {
             }
             let joints = joints_of(linkage);
             let whole = self.freedom_of(&joints, bodies, scale);
+            let coordinate_only = linkage.iter().map(|&s| held[s]).sum::<usize>();
+            if coordinate_only != 0 {
+                // Near a singular chart, a gauge can change the rank of a
+                // local held query at roundoff scale. Do not let a local
+                // approximation or its free-share shortcut decide whether
+                // connected bodies move. Ask the complete system only for
+                // unresolved bodies in this affected linkage.
+                for &body in bodies
+                    .iter()
+                    .filter(|&&b| !body_mobile[b])
+                    .collect::<Vec<_>>()
+                {
+                    let others: Vec<usize> = complete_free
+                        .iter()
+                        .copied()
+                        .filter(|&b| b != body)
+                        .collect();
+                    body_mobile[body] =
+                        self.freedom_of(&complete_joints, &others, scale) < full_mobility;
+                }
+                continue;
+            }
             if whole == 0 {
                 continue;
             }
@@ -3071,7 +3185,7 @@ impl RigidSystem {
             }
         }
         RigidAnalysis {
-            dof: n - rank,
+            dof: full_mobility.saturating_sub(held_all),
             body_dof,
             body_mobile,
             redundant,
