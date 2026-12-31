@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "CommandLayout.hpp"
+#include "Fuse720WorkspaceProfile.hpp"
 
 #include <algorithm>
 #include <initializer_list>
 #include <iterator>
 #include <utility>
 
+#include <QByteArray>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -27,6 +29,32 @@ const QString kSeparator = QStringLiteral("-");
 const QString kMenuPrefix = QStringLiteral("menu");
 const QString kDefaultResource = QStringLiteral(":/layout/default.json");
 int s_loadCount = 0;
+
+// A launch-scoped workspace profile; an unknown profile (including C) falls
+// back to the inherited A. Freeze it before any settings read so toolbar
+// customizations cannot cross profiles during the process.
+fuse720::WorkspaceProfile activeWorkspaceProfile() {
+  static const auto profile = fuse720::workspaceProfile(qgetenv("FUSE720_UI_PROFILE").constData());
+  return profile;
+}
+
+void applyWorkspaceProfile(CommandLayout& layout) {
+  const auto profile = activeWorkspaceProfile();
+  if (profile == fuse720::WorkspaceProfile::A) {
+    return;
+  }
+  for (auto& tab : layout.tabs) {
+    for (auto& group : tab.groups) {
+      for (auto& entry : group.entries) {
+        if (entry.kind == LayoutEntry::Kind::Command) {
+          entry.button = fuse720::profileButton(profile, tab.key.toStdString(),
+                                                group.key.toStdString(), entry.id.toStdString(), entry.button);
+        }
+      }
+    }
+  }
+}
+
 
 // The path a log line shows: "SOLID › MODIFY", "menu › FILE › PROJECT".
 QString shownPath(const QString& place) { return QStringList(place.split(QLatin1Char('/'))).join(QStringLiteral(" › ")); }
@@ -1955,9 +1983,13 @@ CommandLayoutStore& CommandLayoutStore::instance() {
 
 int CommandLayoutStore::loadCount() { return s_loadCount; }
 
-QString CommandLayoutStore::settingsKey() { return QStringLiteral("commandLayout/user"); }
+QString CommandLayoutStore::settingsKey() {
+  return QString::fromLatin1(fuse720::layoutSettingsKey(activeWorkspaceProfile()));
+}
 
-QString CommandLayoutStore::oldPinsGroup() { return QStringLiteral("toolbarPins"); }
+QString CommandLayoutStore::oldPinsGroup() {
+  return QString::fromLatin1(fuse720::legacyPinsGroup(activeWorkspaceProfile()));
+}
 
 bool CommandLayoutStore::migratePins() {
   QSettings settings;
@@ -2018,6 +2050,11 @@ void CommandLayoutStore::load() {
       qWarning().noquote() << QStringLiteral("Layout: the default layout is malformed: %1")
                                   .arg(parse.error != QJsonParseError::NoError ? parse.errorString() : logname::text(error));
     }
+  }
+  // Only real default command buttons change; test layouts and menus retain
+  // their original entries. Update defaults before applying the user's layer.
+  if (m_defaultPath == kDefaultResource) {
+    applyWorkspaceProfile(m_defaults);
   }
   m_defaultHomes = m_defaults.homes();
   m_user = LayoutUserLayer();
