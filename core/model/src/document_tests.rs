@@ -1021,6 +1021,65 @@ fn fuse720_preview_temporary_marker_is_not_revision_freshness() {
     );
     assert!(b.doc.preview_feature().is_some());
 }
+#[test]
+fn fuse720_checkpoint_preserves_held_marker_side() {
+    for transaction in [false, true] {
+        for held in [false, true] {
+            let mut b = block();
+            let end = b.doc.marker();
+            for name in ["Left", "Right"] {
+                b.doc
+                    .create_component(Some(name), crate::Transform::IDENTITY, false)
+                    .unwrap();
+            }
+            if held {
+                b.doc.set_marker_among_entries(end, 1).unwrap();
+            }
+            b.doc.set_temporary_marker(end - 1).unwrap();
+            let original = b.doc.to_json();
+            let original_end = b.doc.to_json_with_marker(end);
+            let original_recovery = b.doc.recovery_state(Some(end)).to_json();
+            let revision = b.doc.revision();
+            let depth = b.doc.undo_depth();
+            let undo = b.doc.undo_label().map(str::to_owned);
+            let redo = b.doc.redo_label().map(str::to_owned);
+            let disturb = |doc: &mut Document<MockKernel>| {
+                doc.set_temporary_marker(end).unwrap();
+                doc.set_marker_among_entries(end, if held { 2 } else { 1 })
+                    .unwrap();
+                doc.set_temporary_marker(end - 1).unwrap();
+            };
+            if transaction {
+                let error = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                    disturb(doc);
+                    Err(ModelError::Cancelled)
+                });
+                assert_eq!(error, Err(ModelError::Cancelled));
+            } else {
+                let token = b.doc.begin_command().unwrap();
+                disturb(&mut b.doc);
+                b.doc.restore_command(&token).unwrap();
+                b.doc.discard_command(&token).unwrap();
+            }
+            assert_eq!(b.doc.to_json(), original);
+            assert_eq!((b.doc.revision(), b.doc.undo_depth()), (revision, depth));
+            assert_eq!(b.doc.undo_label(), undo.as_deref());
+            assert_eq!(b.doc.redo_label(), redo.as_deref());
+            assert_eq!(
+                b.doc.to_json_with_marker(end),
+                original_end,
+                "transaction={transaction} held={held}: wrong marker save side"
+            );
+            assert_eq!(b.doc.recovery_state(Some(end)).to_json(), original_recovery);
+            b.doc.set_temporary_marker(end).unwrap();
+            assert_eq!(b.doc.marker_entries(), if held { 1 } else { 2 });
+            assert_eq!(b.doc.revision(), revision);
+            assert_eq!(b.doc.to_json(), original_end);
+            assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        }
+    }
+}
+
 // Revisions and the saved state (P8).
 #[test]
 fn revisions_tell_the_saved_state_through_undo_and_redo() {

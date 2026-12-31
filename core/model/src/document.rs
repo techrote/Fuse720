@@ -2789,6 +2789,8 @@ struct CommandCheckpoint {
     pub undo: Vec<Step>,
     redo: Vec<Step>,
     pose_history: pose_history::PoseHistory,
+    // A temporarily rolled-back marker also remembers its side of entries.
+    marker_side: Option<timeline_entries::MarkerSide>,
 }
 
 /// Where a command of several steps started ([`Document::command_start`]):
@@ -7301,6 +7303,7 @@ impl<K: Kernel> Document<K> {
             undo: self.undo.clone(),
             redo: self.redo.clone(),
             pose_history: self.pose_history.clone(),
+            marker_side: self.marker_side.clone(),
         }
     }
 
@@ -7327,6 +7330,7 @@ impl<K: Kernel> Document<K> {
         self.redo = checkpoint.redo.clone();
         self.pose_history
             .go_back_to(checkpoint.pose_history.clone());
+        self.marker_side = checkpoint.marker_side.clone();
         self.keep_saved_numbers();
         self.clear_preview();
         self.take_results_gone_back(result, &before);
@@ -7453,6 +7457,7 @@ impl<K: Kernel> Document<K> {
         self.undo = start.undo;
         self.redo = start.redo;
         self.pose_history.go_back_to(start.pose_history);
+        self.marker_side = start.marker_side;
         self.clear_preview();
         self.take_results_gone_back(result, &before);
         Ok(())
