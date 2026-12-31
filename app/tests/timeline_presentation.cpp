@@ -12,10 +12,12 @@
 #include "framework/Selection.hpp"
 
 #include <cstdio>
+#include <functional>
 #include <memory>
 
 #include <QAction>
 #include <QApplication>
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -188,7 +190,11 @@ void profileReviewTests() {
   append(QStringLiteral("F4"), QStringLiteral("C2"), QStringLiteral("error"), false);
   append(QStringLiteral("F5"), QStringLiteral("C2"), QStringLiteral("pending"), false);
   append(QStringLiteral("F6"), QStringLiteral("C0"), QStringLiteral("ok"), false);
-  snapshot.marker = static_cast<int>(snapshot.features.size());
+  // Intentionally independent status and marker metadata: F4 is a hidden
+  // dependent after the shown marker; the readout must not infer placement
+  // from the warning/error strings. Restore the original marker for search.
+  snapshot.marker = 3;
+  snapshot.timelineKey = QByteArray("same-source-key");
 
   QSettings settings;
   settings.setValue(QStringLiteral("timeline/filter"), QStringLiteral("active"));
@@ -233,7 +239,8 @@ void profileReviewTests() {
   };
   // The actual popup is inspected and its real QAction triggered. The
   // timer runs in the menu's own event loop, as in the menu lifetime tests.
-  const auto inspectMenu = [](TimelineWidget& timeline, const QString& choose = QString()) {
+  const auto inspectMenu = [](TimelineWidget& timeline, const QString& choose = QString(),
+                              const std::function<void()>& beforeTrigger = {}) {
     ReviewMenu result;
     QTimer::singleShot(0, &timeline, [&] {
       auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -261,6 +268,9 @@ void profileReviewTests() {
         }
       }
       if (selected != nullptr) {
+        if (beforeTrigger) {
+          beforeTrigger();
+        }
         selected->trigger();
       }
       menu->close();
@@ -305,9 +315,12 @@ void profileReviewTests() {
     CHECK(readout->text().contains(QStringLiteral("2 dependent feature IDs")));
     CHECK(readout->text().contains(QStringLiteral("1 other model-reported CAM users")));
     CHECK(readout->text().contains(QStringLiteral("not a geometry preview")));
+    CHECK(readout->text().contains(QStringLiteral("Last shown marker: 3 / 6 features")));
+    CHECK(readout->text().contains(QStringLiteral("before shown marker")));
     CHECK(readout->detailedText().contains(QStringLiteral("F4")));
     CHECK(readout->detailedText().contains(QStringLiteral("F3")));
     CHECK(readout->detailedText().contains(QStringLiteral("warning (acknowledged)")));
+    CHECK(readout->detailedText().contains(QStringLiteral("at or after shown marker")));
     readout->close();
   }
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -315,6 +328,22 @@ void profileReviewTests() {
   CHECK(review.filter() == TimelineWidget::kActiveFilter);
   CHECK(review.selectedFeature() == QStringLiteral("F1"));
   CHECK(markerRequests == 0 && hoverRequests == 0 && review.markerPosition() == snapshot.marker);
+
+  // Same UID and key still do not identify the same rendered snapshot.
+  inspectMenu(review, QStringLiteral("fuse720InspectDependents"), [&] {
+    CHECK(!review.refresh(snapshot)); // lightweight refresh, unchanged key
+    review.selectFeature(QStringLiteral("F1"));
+  });
+  QCoreApplication::processEvents();
+  CHECK(review.findChild<QMessageBox*>(QStringLiteral("fuse720DependencyReadout")) == nullptr);
+  CHECK(model.reads.size() == 1);
+  inspectMenu(review, QStringLiteral("fuse720InspectDependents"), [&] {
+    review.rebuild(snapshot);
+    review.selectFeature(QStringLiteral("F1"));
+  });
+  QCoreApplication::processEvents();
+  CHECK(review.findChild<QMessageBox*>(QStringLiteral("fuse720DependencyReadout")) == nullptr);
+  CHECK(model.reads.size() == 1);
 
   model.malformed = true;
   inspectMenu(review, QStringLiteral("fuse720InspectDependents"));
@@ -347,6 +376,8 @@ void profileReviewTests() {
   CHECK(!inspectMenu(review).inspectEnabled);
   CHECK(model.reads.size() == 3);
   review.setSelectedFeatures({});
+  snapshot.marker = static_cast<int>(snapshot.features.size());
+  review.rebuild(snapshot);
 
   const auto current = inspectMenu(review, QStringLiteral("fuse720ReviewScope"));
   CHECK(current.scope && current.all && current.scopeEnabled && current.allEnabled);

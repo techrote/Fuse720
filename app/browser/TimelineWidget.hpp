@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <utility>
 
@@ -538,7 +539,7 @@ private:
   // the model; false when the body is gone (the filter then clears).
   bool readBodySteps();
   void showFilterMenu();
-  void inspectDependencyReadout(const QString& uid);
+  void inspectDependencyReadout(const QString& uid, std::uint64_t openedEpoch);
   void updateFilterButton();
   // The choice of all or the active component saved (mitcad#1662).
   void saveFilter() const;
@@ -580,6 +581,7 @@ private:
   const CommandContext& m_model;
   const bool m_profileB;
   DocumentSnapshot m_snapshot; // the last rebuild's
+  std::uint64_t m_reviewEpoch = 0; // UI snapshot lease; not a model revision
   QSet<QString> m_collapsed;   // folded groups
   QSet<QString> m_seenGroups;  // groups shown before, by name and first feature (mitcad#5579)
   // The operations of mounts shown open, the mounts open under them, and

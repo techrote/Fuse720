@@ -62,6 +62,19 @@ int main() {
   assert(!canInspectDependencies(true, false, 0, true));
   assert(!canInspectDependencies(true, false, 2, true));
   assert(!canInspectDependencies(true, false, 1, false));
+  // Any rendered snapshot replacement invalidates a menu action even
+  // when the visible feature UID and marker happen to be unchanged.
+  assert(sameTimelineReadEpoch(42, 42));
+  assert(!sameTimelineReadEpoch(42, 43));
+  assert(shownMarkerPlacement(0, 0, 3) == ShownMarkerPlacement::AtOrAfter);
+  assert(shownMarkerPlacement(0, 1, 3) == ShownMarkerPlacement::Before);
+  assert(shownMarkerPlacement(1, 1, 3) == ShownMarkerPlacement::AtOrAfter);
+  assert(shownMarkerPlacement(2, 3, 3) == ShownMarkerPlacement::Before);
+  assert(shownMarkerPlacement(-1, 2, 3) == ShownMarkerPlacement::Unknown);
+  assert(shownMarkerPlacement(3, 2, 3) == ShownMarkerPlacement::Unknown);
+  assert(shownMarkerPlacement(0, -1, 3) == ShownMarkerPlacement::Unknown);
+  assert(shownMarkerPlacement(2, 4, 3) == ShownMarkerPlacement::Unknown);
+  assert(shownMarkerPlacement(0, 0, 0) == ShownMarkerPlacement::Unknown);
   DependencyReadIds ids("F1");
   assert(ids.valid() && ids.add("F8") && ids.add("F3") && ids.valid());
   assert(!ids.add("F8") && !ids.valid() && !ids.add("F9"));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstdint>
 #include <set>
 #include <string>
 #include <string_view>
@@ -44,6 +45,23 @@ struct TimelineIssueCounts {
 // or an ambiguous multi-selection. Keep the command's read-only lock intact.
 constexpr bool canInspectDependencies(bool profileB, bool readOnly, int count, bool feature) {
   return profileB && !readOnly && count == 1 && feature;
+}
+
+// This is only an ephemeral UI snapshot lease, not a model revision,
+// document identity, or permission to apply an edit. Even a lightweight
+// timeline refresh invalidates an open inspection action.
+constexpr bool sameTimelineReadEpoch(std::uint64_t opened, std::uint64_t shown) {
+  return opened == shown;
+}
+
+// DocumentSnapshot::marker and Feature::index count actual feature rows,
+// unlike markerPosition() which includes non-feature timeline entries.
+enum class ShownMarkerPlacement { Unknown, Before, AtOrAfter };
+constexpr ShownMarkerPlacement shownMarkerPlacement(int index, int marker, int featureCount) {
+  if (marker < 0 || marker > featureCount || index < 0 || index >= featureCount) {
+    return ShownMarkerPlacement::Unknown;
+  }
+  return index < marker ? ShownMarkerPlacement::Before : ShownMarkerPlacement::AtOrAfter;
 }
 
 // The model provides unique ordered IDs; this set is validation only, not a
