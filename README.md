@@ -1,3 +1,5 @@
+> **Fuse720 fork roadmap:** [CAD/3D renaissance](docs/fuse720/EPIC.md) · [Whirlwinder recovery](docs/fuse720/SOLVER-RECOVERY.md) · [Parity ledger](docs/fuse720/PARITY-MATRIX.md) · [Four-lane coordination](docs/fuse720/LANES.md). The inherited MitCad 0.99.0 baseline is retained below; the planned enhancements are not yet delivered.
+
 # MitCad
 
 MitCad is an open-source parametric desktop CAD application. It runs on
