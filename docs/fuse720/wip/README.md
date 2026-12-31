@@ -1,0 +1,3 @@
+# Fuse720 lane journals
+
+Start one dated record per meaningful milestone (solver, timeline, geometry, workflow) with source identity and baseline; observed issue, source paths, why chosen, experiment/control; exact tested results, failed/rejected approaches, limitations; scoped old and new raw Git blob manifest, ownership, and next dependency. Never include credentials, private paths, unlicensed CAD or raw private assets in public Git. Keep no duplicate repetitive results. Root maintains integration state and confirms normal fast-forward receipts. The original `7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2` is baseline MitCad 0.99.0, not a proven local/host build of Fuse720.

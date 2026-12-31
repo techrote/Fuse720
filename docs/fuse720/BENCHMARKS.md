@@ -1,0 +1,20 @@
+# Whirlwinder benchmark and qualification
+
+Create original synthetic lawful fixtures in a dedicated repo corpus with feature-tree source, units, constraint semantics, initial geometry/analytic expectations, deterministic edits, expected feasibility/known ambiguity, required invariants and machine-readable results. Avoid private owner designs or third-party assets unless explicitly authorized. Keep independently generated fixtures and native reference oracle. Use normal production command/model API, not privileged mutation of internals when claiming UX behavior.
+
+## Golden fixtures
+1. Rectangle, slot array and complex tangent spline sketch: exact dimensions, DOF and constraint rank; sweep large and tiny coordinate scales, near-degeneracy, conflicting/redundant constraints and planned nonlinear root transitions.
+2. Parametric electronics enclosure (original FM-1/Tab-like synthetic case): front/rear, difference operations, countersink+cylindrical recess, threads, keys/slots, corner/chain fillets, asymmetric openings, patterned holes, assembly clearance and export.
+3. Swept housing/loft with multiple profiles, guide curves, difficult shell/offset and fillets; intentionally invalid thickness/fillet as negative.
+4. Linkage with joint limits/couplings and cross-component references; constraints under drag and configuration dimension edits.
+5. Mechanical sheet part, bent/flat version, cutouts and features referencing changed faces.
+6. Native imported B-rep and editable history fixture using owned or independently generated source; distinguish flattening, unsupported and successful feature history.
+7. Dense 100/1000+ feature/constraint cases generated at meaningful sizes after small cases. Measure interactive solve, rerender, recompute, worst-case latency, peak memory/cache and responsiveness; don't simply inflate counts.
+
+## Whirlwinder mutation suite
+Deterministic cases: repeated upstream dimension changes near degeneracy; remove/reorder/suppress early feature; insert boolean; change sketch curve selection, topology split/merge; varying shell/fillet and pattern count; replace referenced profile/face; branch ambiguity; repeated history rollback and forward; edit linked components; rapid discrete command requests/cancel; undo/redo and save/reopen; corrupt/evicted cache checkpoint and fresh recompute. Construct feasible and deliberately impossible cases. Assert semantic geometry, all constraints, topology provenance/dimensions, body counts, volume/area, validity, unchanged independent components, no silent partial exports or stale commit; exact state replay where expected. Label floating tolerance per geometry and physical units, avoid false pass via relaxed thresholds.
+
+Collect command latency, solver residual, convergence/failure category, branch preservation, reference ambiguity/repair, accepted/denied/cancel behavior, cache hits/misses/memory/disk, number of recomputed features, user steps and latency to correct recovery. Publish failures openly and compare pinned upstream A0 vs improved shared backend with cache on/off and UI A/B. Use same machine/release mode comparable task and cold/warm controls. External Fusion comparisons only by authorized normal UI/public docs and owned fixtures; no proprietary reverse engineering. No external product claim without real measured evidence.
+
+## Qualification order
+Run lean Rust targeted tests first; model/mock kernel tests + native OCCT validation are distinct. Source-built CLI/desktop, focused normal UI click-path including failed preview, cancel and recovery, not just mock. CMake/Ninja Qt/vcpkg/Cycles heavy setup is reused, isolated by immutable toolchain versions. Establish incremental local/cached build, cheap hosted Rust workflow and deliberately scoped full builds on significant slices; no unnecessary heavy repeated CI or destructive cleanup. Use exact artifact SHA/source manifest and portable evaluator; test Windows and Linux where accessible, label macOS and actual GPU limits. A/B must share the same data format and underlying engine commands; no fake success. Maintain actual result/test log in per-lane dated WIP journal.
