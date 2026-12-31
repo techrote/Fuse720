@@ -538,6 +538,7 @@ private:
   // the model; false when the body is gone (the filter then clears).
   bool readBodySteps();
   void showFilterMenu();
+  void inspectDependencyReadout(const QString& uid);
   void updateFilterButton();
   // The choice of all or the active component saved (mitcad#1662).
   void saveFilter() const;

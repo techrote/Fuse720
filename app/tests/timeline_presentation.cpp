@@ -21,9 +21,11 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QObject>
 #include <QPoint>
@@ -192,13 +194,42 @@ void profileReviewTests() {
   settings.setValue(QStringLiteral("timeline/filter"), QStringLiteral("active"));
   settings.setValue(QStringLiteral("timeline/subcomponents"), false);
   settings.sync();
-  const NoModel model;
+  class DependencyModel : public NoModel {
+  public:
+    mutable QStringList reads;
+    bool malformed = false;
+    bool empty = false;
+    QJsonValue query(const QJsonObject& request) const override {
+      if (request.value(QStringLiteral("query")).toString() != QStringLiteral("dependents")) {
+        return NoModel::query(request);
+      }
+      const QString uid = request.value(QStringLiteral("uid")).toString();
+      reads << uid;
+      if (empty) {
+        return QJsonObject{{QStringLiteral("dependents"), QJsonArray()}};
+      }
+      const auto row = [](const QString& id, const QString& name) {
+        return QJsonObject{{QStringLiteral("uid"), id}, {QStringLiteral("name"), name}};
+      };
+      QJsonArray rows{row(QStringLiteral("F4"), QStringLiteral("Hidden dependent")),
+                      row(QStringLiteral("F3"), QStringLiteral("Acknowledged dependent"))};
+      if (malformed) {
+        rows.append(row(QStringLiteral("F4"), QStringLiteral("Duplicate")));
+      }
+      return QJsonObject{{QStringLiteral("dependents"), rows},
+                         {QStringLiteral("cam"), QJsonArray{QJsonObject{{QStringLiteral("cam_setup"), 1},
+                                                                        {QStringLiteral("name"), QStringLiteral("CAM")}}}}};
+    }
+  };
+  DependencyModel model;
 
   struct ReviewMenu {
     bool scope = false;
     bool all = false;
     bool scopeEnabled = false;
     bool allEnabled = false;
+    bool inspect = false;
+    bool inspectEnabled = false;
   };
   // The actual popup is inspected and its real QAction triggered. The
   // timer runs in the menu's own event loop, as in the menu lifetime tests.
@@ -221,6 +252,9 @@ void profileReviewTests() {
         } else if (action->objectName() == QStringLiteral("fuse720ReviewAll")) {
           result.all = true;
           result.allEnabled = action->isEnabled();
+        } else if (action->objectName() == QStringLiteral("fuse720InspectDependents")) {
+          result.inspect = true;
+          result.inspectEnabled = action->isEnabled();
         }
         if (!choose.isEmpty() && action->objectName() == choose && action->isEnabled()) {
           selected = action;
@@ -243,7 +277,7 @@ void profileReviewTests() {
   auto* a = original.findChild<QToolButton*>(QStringLiteral("timelineFilterButton"));
   CHECK(a != nullptr && a->text().isEmpty());
   const auto oldMenu = inspectMenu(original);
-  CHECK(!oldMenu.scope && !oldMenu.all);
+  CHECK(!oldMenu.scope && !oldMenu.all && !oldMenu.inspect);
   original.hide();
 
   TimelineWidget review(model, nullptr, fuse720::WorkspaceProfile::B);
@@ -256,6 +290,64 @@ void profileReviewTests() {
   CHECK(b != nullptr && b->isChecked());
   int markerRequests = 0;
   QObject::connect(&review, &TimelineWidget::markerRequested, &review, [&] { ++markerRequests; });
+  // B uses the exact canonical model query, including a dependent hidden
+  // by active-component scope; no filter, marker, selection or preview edit.
+  CHECK(!inspectMenu(review).inspectEnabled);
+  review.selectFeature(QStringLiteral("F1"));
+  int hoverRequests = 0;
+  QObject::connect(&review, &TimelineWidget::featuresHovered, &review, [&] { ++hoverRequests; });
+  const auto dependency = inspectMenu(review, QStringLiteral("fuse720InspectDependents"));
+  CHECK(dependency.inspect && dependency.inspectEnabled);
+  QCoreApplication::processEvents();
+  auto* readout = review.findChild<QMessageBox*>(QStringLiteral("fuse720DependencyReadout"));
+  CHECK(readout != nullptr);
+  if (readout != nullptr) {
+    CHECK(readout->text().contains(QStringLiteral("2 dependent feature IDs")));
+    CHECK(readout->text().contains(QStringLiteral("1 other model-reported CAM users")));
+    CHECK(readout->text().contains(QStringLiteral("not a geometry preview")));
+    CHECK(readout->detailedText().contains(QStringLiteral("F4")));
+    CHECK(readout->detailedText().contains(QStringLiteral("F3")));
+    CHECK(readout->detailedText().contains(QStringLiteral("warning (acknowledged)")));
+    readout->close();
+  }
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  CHECK(model.reads == QStringList{QStringLiteral("F1")});
+  CHECK(review.filter() == TimelineWidget::kActiveFilter);
+  CHECK(review.selectedFeature() == QStringLiteral("F1"));
+  CHECK(markerRequests == 0 && hoverRequests == 0 && review.markerPosition() == snapshot.marker);
+
+  model.malformed = true;
+  inspectMenu(review, QStringLiteral("fuse720InspectDependents"));
+  QCoreApplication::processEvents();
+  readout = review.findChild<QMessageBox*>(QStringLiteral("fuse720DependencyReadout"));
+  CHECK(readout != nullptr);
+  if (readout != nullptr) {
+    CHECK(readout->text().contains(QStringLiteral("unavailable")));
+    CHECK(!readout->text().contains(QStringLiteral("0 dependent")));
+    CHECK(readout->detailedText().isEmpty());
+    readout->close();
+  }
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  CHECK(model.reads.size() == 2);
+  model.malformed = false;
+  model.empty = true;
+  inspectMenu(review, QStringLiteral("fuse720InspectDependents"));
+  QCoreApplication::processEvents();
+  readout = review.findChild<QMessageBox*>(QStringLiteral("fuse720DependencyReadout"));
+  CHECK(readout != nullptr);
+  if (readout != nullptr) {
+    CHECK(readout->text().contains(QStringLiteral("0 dependent feature IDs")));
+    CHECK(readout->text().contains(QStringLiteral("0 other model-reported CAM users")));
+    CHECK(readout->detailedText().isEmpty());
+    readout->close();
+  }
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  CHECK(model.reads.size() == 3);
+  review.setSelectedFeatures({QStringLiteral("F1"), QStringLiteral("F2")});
+  CHECK(!inspectMenu(review).inspectEnabled);
+  CHECK(model.reads.size() == 3);
+  review.setSelectedFeatures({});
+
   const auto current = inspectMenu(review, QStringLiteral("fuse720ReviewScope"));
   CHECK(current.scope && current.all && current.scopeEnabled && current.allEnabled);
   CHECK(review.searchMatches() == (QStringList{QStringLiteral("F1"), QStringLiteral("F2")}));
@@ -283,7 +375,7 @@ void profileReviewTests() {
   CHECK(noHidden.scopeEnabled && !noHidden.allEnabled);
   review.setReadOnly(true);
   const auto readonly = inspectMenu(review);
-  CHECK(!readonly.scopeEnabled && !readonly.allEnabled);
+  CHECK(!readonly.scopeEnabled && !readonly.allEnabled && !readonly.inspectEnabled);
   review.setReadOnly(false);
   for (auto& feature : snapshot.features) {
     feature.status = QStringLiteral("ok");

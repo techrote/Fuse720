@@ -55,6 +55,22 @@ int main() {
   visibleOnly.add(false, false, true, false);
   assert(visibleOnly.canReviewScope(false) && !visibleOnly.canReviewAll(false));
 
+  // Inspection is B-only, for one real feature, not the read-only mode.
+  assert(canInspectDependencies(true, false, 1, true));
+  assert(!canInspectDependencies(false, false, 1, true));
+  assert(!canInspectDependencies(true, true, 1, true));
+  assert(!canInspectDependencies(true, false, 0, true));
+  assert(!canInspectDependencies(true, false, 2, true));
+  assert(!canInspectDependencies(true, false, 1, false));
+  DependencyReadIds ids("F1");
+  assert(ids.valid() && ids.add("F8") && ids.add("F3") && ids.valid());
+  assert(!ids.add("F8") && !ids.valid() && !ids.add("F9"));
+  DependencyReadIds self("F1");
+  assert(!self.add("F1") && !self.valid());
+  DependencyReadIds blank("F1");
+  assert(!blank.add("") && !blank.valid());
+  assert(!DependencyReadIds("").valid());
+
   // Feed every actual top-level command in default.json as tab/group/id/button.
   // Reject stale or redundant rules, and verify untouched profile A for all.
   std::set<std::tuple<std::string, std::string, std::string>> changed;

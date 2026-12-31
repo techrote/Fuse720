@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <utility>
 
@@ -31,6 +32,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -2975,9 +2977,107 @@ void TimelineWidget::showFilterMenu(const QPoint& globalPosition) {
            issues.canReviewScope(m_readOnly), false);
     review(tr("Show all and find issues (%1 hidden; this window only)").arg(issues.hidden()), "fuse720ReviewAll",
            issues.canReviewAll(m_readOnly), true);
+
+    const QStringList selected = selectedFeatures();
+    const QString uid = selected.value(0);
+    QAction* inspect = menu.addAction(tr("Inspect selected feature's dependents…"));
+    inspect->setObjectName(QStringLiteral("fuse720InspectDependents"));
+    inspect->setEnabled(fuse720::canInspectDependencies(m_profileB, m_readOnly, selected.size(),
+                                                       m_snapshot.feature(uid) != nullptr));
+    entries << inspect->text();
+    connect(inspect, &QAction::triggered, this, [this, uid] { inspectDependencyReadout(uid); });
   }
   qDebug().noquote() << QStringLiteral("Context menu: %1").arg(entries.join(QStringLiteral(" | ")));
   execMenu(&menu, globalPosition);
+}
+
+void TimelineWidget::inspectDependencyReadout(const QString& uid) {
+  // Revalidate the menu's captured UID on activation; the selection and
+  // document may have changed while the popup was running.
+  const QStringList current = selectedFeatures();
+  const DocumentSnapshot::Feature* target = m_snapshot.feature(uid);
+  if (!fuse720::canInspectDependencies(m_profileB, m_readOnly, current.size(),
+                                       target != nullptr && current.value(0) == uid)) {
+    return;
+  }
+  const auto status = [this](const DocumentSnapshot::Feature& feature) {
+    // From the last rendered timeline snapshot, not a speculative rebuild.
+    if (feature.status == QStringLiteral("warning") && feature.acknowledged) {
+      return tr("warning (acknowledged)");
+    }
+    return feature.status.isEmpty() ? tr("unknown") : feature.status;
+  };
+  const QString title = tr("Feature dependents (read-only)");
+  const QString targetLabel = tr("%1 — %2 (last shown status: %3)").arg(uid, target->name, status(*target));
+  const auto message = [this, title](const QString& headline, const QString& details) {
+    auto* dialog = new QMessageBox(QMessageBox::Information, title, QString(), QMessageBox::Ok, this);
+    dialog->setObjectName(QStringLiteral("fuse720DependencyReadout"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setText(headline);
+    if (!details.isEmpty()) {
+      dialog->setDetailedText(details);
+    }
+    openDialog(dialog);
+  };
+
+  QJsonObject answer;
+  try {
+    answer = m_model.queryObject({{QStringLiteral("query"), QStringLiteral("dependents")},
+                                  {QStringLiteral("uid"), uid}});
+  } catch (const std::exception& e) {
+    message(tr("%1\nDependency read unavailable; no model change was made.").arg(targetLabel),
+            mitcad::modelMessage(e.what()));
+    return;
+  }
+  const QJsonValue rows = answer.value(QStringLiteral("dependents"));
+  const QJsonValue cam = answer.value(QStringLiteral("cam"));
+  fuse720::DependencyReadIds ids(uid.toStdString());
+  QStringList lines;
+  bool valid = rows.isArray() && (cam.isUndefined() || cam.isArray());
+  if (valid) {
+    for (const QJsonValue& value : rows.toArray()) {
+      const QJsonObject dependent = value.toObject();
+      const QJsonValue id = dependent.value(QStringLiteral("uid"));
+      const QJsonValue name = dependent.value(QStringLiteral("name"));
+      if (!value.isObject() || !id.isString() || (!name.isString() && !name.isNull()) ||
+          !ids.add(id.toString().toStdString())) {
+        valid = false;
+        break;
+      }
+      const QString dependentUid = id.toString();
+      const DocumentSnapshot::Feature* feature = m_snapshot.feature(dependentUid);
+      const QString displayStatus = feature == nullptr ? tr("not in last timeline snapshot") : status(*feature);
+      // Names and IDs are the model's response; do not infer a dependency
+      // from a name, a UI row, the current filter, or the rendered geometry.
+      lines << tr("%1 — %2 (last shown status: %3)")
+                   .arg(dependentUid, name.toString(tr("unnamed feature")), displayStatus);
+    }
+  }
+  // CAM entries are not feature IDs; only count well-formed informational
+  // records. An invalid auxiliary field is not silently presented as zero.
+  for (const QJsonValue& value : cam.toArray()) {
+    const QJsonObject entry = value.toObject();
+    if (!value.isObject() ||
+        !(entry.contains(QStringLiteral("cam_nest")) || entry.contains(QStringLiteral("cam_setup")) ||
+          entry.contains(QStringLiteral("cam_operation")))) {
+      valid = false;
+      break;
+    }
+  }
+  if (!valid || !ids.valid()) {
+    message(tr("%1\nDependency read unavailable; the model returned an incomplete or invalid answer.").arg(targetLabel),
+            QString());
+    return;
+  }
+  const int camCount = static_cast<int>(cam.toArray().size());
+  const QString summary =
+      tr("%1\n%2 dependent feature IDs; %3 other model-reported CAM users (informational only).\n"
+         "This is a dependency read, not a geometry preview, repair check, or predicted edit outcome. "
+         "Statuses are from the last shown timeline. No model changes. "
+         "If present, the detail list shows the model-reported feature IDs.")
+          .arg(targetLabel).arg(lines.size()).arg(camCount);
+  message(summary, lines.join(QLatin1Char('\n')));
 }
 
 void TimelineWidget::setGroupCollapsed(const QString& name, bool collapsed) {
