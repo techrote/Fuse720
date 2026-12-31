@@ -56,6 +56,8 @@
 #include "ComponentColors.hpp"
 #include "DesignFolds.hpp"
 #include "FeatureStatus.hpp"
+#include "Fuse720TimelineReview.hpp"
+#include "../framework/Fuse720WorkspacePreferences.hpp"
 #include "MountRows.hpp"
 #include "TimelineSearch.hpp"
 #include "../framework/ChromeStyle.hpp"
@@ -1841,7 +1843,10 @@ void foldMountSets(QVector<TimelineStrip::MountSet>& sets, QVector<TimelineStrip
 } // namespace
 
 TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent)
-    : QWidget(parent), m_model(model) {
+    : TimelineWidget(model, parent, fuse720::activeWorkspaceProfile()) {}
+
+TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent, fuse720::WorkspaceProfile profile)
+    : QWidget(parent), m_model(model), m_profileB(profile == fuse720::WorkspaceProfile::B) {
   // The bar's row in a column (mitcad#2427): the History list puts the
   // search's field and the list under it.
   m_outer = new QVBoxLayout(this);
@@ -1893,6 +1898,9 @@ TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent)
   m_filterButton->setObjectName(QStringLiteral("timelineFilterButton"));
   m_filterButton->setAutoRaise(true);
   m_filterButton->setCheckable(true);
+  if (m_profileB) {
+    m_filterButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  }
   if (floating) {
     setFlatCardButton(m_filterButton);
   }
@@ -2890,6 +2898,16 @@ void TimelineWidget::updateFilterButton() {
   // Highlighted while it hides features (mitcad#1662); the tooltip names
   // the filter and how many features it shows.
   m_filterButton->setChecked(m_hiddenCount > 0);
+  // B makes the scope visible even when every feature happens to be in it.
+  // Keep the existing icon/button/menu (and A's icon-only presentation).
+  if (m_profileB) {
+    const int visible = m_featureCount - m_hiddenCount;
+    const QString scope = m_filter.isEmpty() ? tr("All %1").arg(m_featureCount)
+                          : m_filter == kActiveFilter
+                              ? tr("Active %1/%2").arg(visible).arg(m_featureCount)
+                              : tr("Scope %1/%2").arg(visible).arg(m_featureCount);
+    m_filterButton->setText(scope);
+  }
   m_filterButton->setToolTip(m_filter.isEmpty() ? tr("Timeline Filter: all components")
                                                 : tr("Timeline Filter: %1: %2 of %3 features")
                                                       .arg(filterLabel())
@@ -2924,6 +2942,40 @@ void TimelineWidget::showFilterMenu(const QPoint& globalPosition) {
   }
   menu.addSeparator();
   add(tr("Include Subcomponents"), m_subcomponents, [this] { setFilter(m_filter, !m_subcomponents); });
+  if (m_profileB) {
+    // Count the strip's actual feature rows and scope, not its visible
+    // painted cells: folded/mounted features still appear in search.
+    fuse720::TimelineIssueCounts issues;
+    for (int i = 0; i < m_strip->count(); ++i) {
+      const auto& feature = m_strip->item(i)->feature;
+      issues.add(feature.isEntry(), feature.status == QStringLiteral("error"), feature.warned(), m_strip->filtered(i));
+    }
+    menu.addSeparator();
+    const auto review = [&](const QString& text, const char* id, bool available, bool allComponents) {
+      QAction* action = menu.addAction(text);
+      action->setObjectName(QString::fromLatin1(id));
+      action->setEnabled(available);
+      entries << text;
+      connect(action, &QAction::triggered, this, [this, allComponents] {
+        if (m_readOnly) {
+          return;
+        }
+        if (allComponents) {
+          // This is an inspection view, not a change to the next window's
+          // default, and not a model edit. The ordinary filter menu restores
+          // any desired scope.
+          setFilter(QString(), m_subcomponents, false);
+        }
+        openSearch();
+        setSearchText(timelineStatusToken(TimelineQuery::Failed) + QLatin1Char(' ') +
+                      timelineStatusToken(TimelineQuery::Warning));
+      });
+    };
+    review(tr("Find issues in current scope (%1)").arg(issues.visible()), "fuse720ReviewScope",
+           issues.canReviewScope(m_readOnly), false);
+    review(tr("Show all and find issues (%1 hidden; this window only)").arg(issues.hidden()), "fuse720ReviewAll",
+           issues.canReviewAll(m_readOnly), true);
+  }
   qDebug().noquote() << QStringLiteral("Context menu: %1").arg(entries.join(QStringLiteral(" | ")));
   execMenu(&menu, globalPosition);
 }

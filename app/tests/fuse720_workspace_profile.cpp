@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../framework/Fuse720WorkspaceProfile.hpp"
+#include "../browser/Fuse720TimelineReview.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -32,6 +33,28 @@ int main() {
   assert(std::string_view(legacyPinsGroup(WorkspaceProfile::A)) == "toolbarPins");
   assert(std::string_view(legacyPinsGroup(WorkspaceProfile::B)) != legacyPinsGroup(WorkspaceProfile::A));
 
+  // Review accounting follows feature flags and the scope, never entries.
+  TimelineIssueCounts issues;
+  assert(!issues.canReviewScope(false) && !issues.canReviewAll(false));
+  issues.add(true, true, true, false); // an entry cannot be an issue
+  issues.add(false, false, false, true); // no warning, e.g. acknowledged
+  assert(issues.total() == 0);
+  issues.add(false, true, true, false); // failed wins, never double counted
+  issues.add(false, false, true, false);
+  issues.add(false, true, false, true);
+  issues.add(false, false, true, true);
+  assert(issues.failed == 2 && issues.warned == 2);
+  assert(issues.visibleFailed == 1 && issues.visibleWarned == 1);
+  assert(issues.total() == 4 && issues.visible() == 2 && issues.hidden() == 2);
+  assert(issues.canReviewScope(false) && issues.canReviewAll(false));
+  assert(!issues.canReviewScope(true) && !issues.canReviewAll(true));
+  TimelineIssueCounts hiddenOnly;
+  hiddenOnly.add(false, true, false, true);
+  assert(!hiddenOnly.canReviewScope(false) && hiddenOnly.canReviewAll(false));
+  TimelineIssueCounts visibleOnly;
+  visibleOnly.add(false, false, true, false);
+  assert(visibleOnly.canReviewScope(false) && !visibleOnly.canReviewAll(false));
+
   // Feed every actual top-level command in default.json as tab/group/id/button.
   // Reject stale or redundant rules, and verify untouched profile A for all.
   std::set<std::tuple<std::string, std::string, std::string>> changed;
@@ -55,5 +78,5 @@ int main() {
     assert(changed.count({std::string(rule.tab), std::string(rule.group), std::string(rule.command)}) == 1);
   }
   std::cout << "A unchanged across " << seen << " real command entries; B changes " << changed.size()
-            << " button placements, with distinct layout and pin settings.\n";
+            << " button placements, with distinct layout and pin settings; timeline review accounting passed.\n";
 }

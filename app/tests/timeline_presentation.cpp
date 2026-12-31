@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <memory>
 
+#include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -22,6 +23,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QObject>
 #include <QPoint>
@@ -31,6 +33,8 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QWidget>
@@ -152,6 +156,144 @@ void clickHoldsListTests() {
   CHECK(!held);
 }
 
+// Profile B advertises the current scope even when it hides no features.
+// Its menu offers a real Timeline search, not a new model command. Compare
+// the same snapshot in both presentations using the production constructor
+// policy and the existing search/selection machinery.
+void profileReviewTests() {
+  DocumentSnapshot snapshot;
+  for (const QString& uid : {QStringLiteral("C0"), QStringLiteral("C1"), QStringLiteral("C2")}) {
+    DocumentSnapshot::Component component;
+    component.uid = uid;
+    component.name = uid;
+    snapshot.components.append(component);
+  }
+  snapshot.activeComponent = QStringLiteral("C1");
+  const auto append = [&](const QString& uid, const QString& component, const QString& status, bool acknowledged) {
+    DocumentSnapshot::Feature feature;
+    feature.uid = uid;
+    feature.name = uid;
+    feature.type = QStringLiteral("loft");
+    feature.component = component;
+    feature.status = status;
+    feature.acknowledged = acknowledged;
+    feature.index = static_cast<int>(snapshot.features.size());
+    snapshot.features.append(feature);
+  };
+  append(QStringLiteral("F1"), QStringLiteral("C1"), QStringLiteral("error"), false);
+  append(QStringLiteral("F2"), QStringLiteral("C1"), QStringLiteral("warning"), false);
+  append(QStringLiteral("F3"), QStringLiteral("C1"), QStringLiteral("warning"), true);
+  append(QStringLiteral("F4"), QStringLiteral("C2"), QStringLiteral("error"), false);
+  append(QStringLiteral("F5"), QStringLiteral("C2"), QStringLiteral("pending"), false);
+  append(QStringLiteral("F6"), QStringLiteral("C0"), QStringLiteral("ok"), false);
+  snapshot.marker = static_cast<int>(snapshot.features.size());
+
+  QSettings settings;
+  settings.setValue(QStringLiteral("timeline/filter"), QStringLiteral("active"));
+  settings.setValue(QStringLiteral("timeline/subcomponents"), false);
+  settings.sync();
+  const NoModel model;
+
+  struct ReviewMenu {
+    bool scope = false;
+    bool all = false;
+    bool scopeEnabled = false;
+    bool allEnabled = false;
+  };
+  // The actual popup is inspected and its real QAction triggered. The
+  // timer runs in the menu's own event loop, as in the menu lifetime tests.
+  const auto inspectMenu = [](TimelineWidget& timeline, const QString& choose = QString()) {
+    ReviewMenu result;
+    QTimer::singleShot(0, &timeline, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      CHECK(menu != nullptr);
+      if (menu == nullptr) {
+        menu = timeline.findChild<QMenu*>(QString(), Qt::FindDirectChildrenOnly);
+      }
+      if (menu == nullptr) {
+        return;
+      }
+      QAction* selected = nullptr;
+      for (QAction* action : menu->actions()) {
+        if (action->objectName() == QStringLiteral("fuse720ReviewScope")) {
+          result.scope = true;
+          result.scopeEnabled = action->isEnabled();
+        } else if (action->objectName() == QStringLiteral("fuse720ReviewAll")) {
+          result.all = true;
+          result.allEnabled = action->isEnabled();
+        }
+        if (!choose.isEmpty() && action->objectName() == choose && action->isEnabled()) {
+          selected = action;
+        }
+      }
+      if (selected != nullptr) {
+        selected->trigger();
+      }
+      menu->close();
+    });
+    timeline.showFilterMenu(timeline.mapToGlobal(QPoint(2, 2)));
+    return result;
+  };
+
+  TimelineWidget original(model, nullptr, fuse720::WorkspaceProfile::A);
+  original.rebuild(snapshot);
+  original.resize(640, 80);
+  original.show();
+  QCoreApplication::processEvents();
+  auto* a = original.findChild<QToolButton*>(QStringLiteral("timelineFilterButton"));
+  CHECK(a != nullptr && a->text().isEmpty());
+  const auto oldMenu = inspectMenu(original);
+  CHECK(!oldMenu.scope && !oldMenu.all);
+  original.hide();
+
+  TimelineWidget review(model, nullptr, fuse720::WorkspaceProfile::B);
+  review.rebuild(snapshot);
+  review.resize(800, 90);
+  review.show();
+  QCoreApplication::processEvents();
+  auto* b = review.findChild<QToolButton*>(QStringLiteral("timelineFilterButton"));
+  CHECK(b != nullptr && b->text() == QStringLiteral("Active 3/6"));
+  CHECK(b != nullptr && b->isChecked());
+  int markerRequests = 0;
+  QObject::connect(&review, &TimelineWidget::markerRequested, &review, [&] { ++markerRequests; });
+  const auto current = inspectMenu(review, QStringLiteral("fuse720ReviewScope"));
+  CHECK(current.scope && current.all && current.scopeEnabled && current.allEnabled);
+  CHECK(review.searchMatches() == (QStringList{QStringLiteral("F1"), QStringLiteral("F2")}));
+  CHECK(review.filter() == TimelineWidget::kActiveFilter);
+  CHECK(review.markerPosition() == snapshot.marker);
+  // Search is still the regular search. An all-components inspection reveals
+  // the other failure, but neither persists the temporary scope nor rolls
+  // the timeline marker.
+  const auto all = inspectMenu(review, QStringLiteral("fuse720ReviewAll"));
+  CHECK(all.allEnabled);
+  CHECK(review.searchMatches() == (QStringList{QStringLiteral("F1"), QStringLiteral("F2"), QStringLiteral("F4")}));
+  CHECK(review.filter().isEmpty());
+  CHECK(b != nullptr && b->text() == QStringLiteral("All 6") && !b->isChecked());
+  CHECK(QSettings().value(QStringLiteral("timeline/filter")).toString() == QStringLiteral("active"));
+  CHECK(!QSettings().value(QStringLiteral("timeline/subcomponents")).toBool());
+  CHECK(markerRequests == 0 && review.markerPosition() == snapshot.marker);
+  review.stepSearch(-1);
+  CHECK(review.selectedFeature() == QStringLiteral("F4"));
+  CHECK(markerRequests == 0 && review.markerPosition() == snapshot.marker);
+
+  review.closeSearch();
+  review.setPresentation(TimelineWidget::Presentation::List);
+  CHECK(b != nullptr && b->text() == QStringLiteral("All 6"));
+  const auto noHidden = inspectMenu(review);
+  CHECK(noHidden.scopeEnabled && !noHidden.allEnabled);
+  review.setReadOnly(true);
+  const auto readonly = inspectMenu(review);
+  CHECK(!readonly.scopeEnabled && !readonly.allEnabled);
+  review.setReadOnly(false);
+  for (auto& feature : snapshot.features) {
+    feature.status = QStringLiteral("ok");
+  }
+  review.rebuild(snapshot);
+  const auto clean = inspectMenu(review);
+  CHECK(!clean.scopeEnabled && !clean.allEnabled);
+  CHECK(!review.isSearchOpen() && markerRequests == 0);
+}
+
 } // namespace
 
 int timelinePresentationTests() {
@@ -167,6 +309,7 @@ int timelinePresentationTests() {
 
   bodiesTests();
   clickHoldsListTests();
+  profileReviewTests();
 
   QSettings::setDefaultFormat(format);
   QCoreApplication::setOrganizationName(organization);

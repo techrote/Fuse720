@@ -17,6 +17,7 @@
 #include <QWidget>
 
 #include "DocumentSnapshot.hpp"
+#include "../framework/Fuse720WorkspaceProfile.hpp"
 
 class QHBoxLayout;
 class QLabel;
@@ -86,6 +87,9 @@ class TimelineWidget : public QWidget {
 
 public:
   explicit TimelineWidget(const CommandContext& model, QWidget* parent = nullptr);
+  // Explicit presentation policy for isolated A/B comparison; production
+  // callers use the launch-frozen profile through the ordinary constructor.
+  TimelineWidget(const CommandContext& model, QWidget* parent, fuse720::WorkspaceProfile profile);
 
   // The strip (the default) or the History list (mitcad#2427); the window
   // places the widget for it (the bottom bar, or under the Browser).
@@ -573,6 +577,7 @@ private:
   // (mitcad#1741).
   QStringList m_guardTexts;
   const CommandContext& m_model;
+  const bool m_profileB;
   DocumentSnapshot m_snapshot; // the last rebuild's
   QSet<QString> m_collapsed;   // folded groups
   QSet<QString> m_seenGroups;  // groups shown before, by name and first feature (mitcad#5579)
