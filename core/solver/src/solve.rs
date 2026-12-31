@@ -975,14 +975,14 @@ impl System {
     // (mitcad#6365).
 
     /// The value each dimension was last satisfied at, by constraint index.
-    fn last_values(&self) -> Vec<f64> {
+    fn last_values(&self) -> Vec<Option<f64>> {
         self.constraints
             .iter()
-            .map(|c| c.as_ref().map_or(0.0, |r| r.last_value))
+            .map(|c| c.as_ref().and_then(|r| r.last_value))
             .collect()
     }
 
-    fn set_last_values(&mut self, values: &[f64]) {
+    fn set_last_values(&mut self, values: &[Option<f64>]) {
         for (c, v) in self.constraints.iter_mut().zip(values) {
             if let Some(rec) = c {
                 rec.last_value = *v;
@@ -1037,7 +1037,7 @@ impl System {
         opts: &SolveOptions,
         classes: &[usize],
         stalled: &[Stalled],
-        start: &(Vec<f64>, Vec<f64>),
+        start: &(Vec<f64>, Vec<Option<f64>>),
     ) -> Option<SolveResult> {
         let left = (
             std::mem::replace(&mut self.params, start.0.clone()),
@@ -1156,14 +1156,31 @@ impl System {
         }
         // Continuation: large dimension changes are applied in steps.
         let mut changed: Vec<(usize, f64, f64)> = Vec::new();
+        let mut observe: Vec<(usize, f64)> = Vec::new();
         let mut steps = 1usize;
         for (i, rec) in self.live_constraints() {
             let Some(v) = rec.def.value() else { continue };
-            let last = rec.last_value;
+            let history = rec.last_value.filter(|v| v.is_finite());
+            // A dimension can be authored while its imported geometry is
+            // nonfinite, or its initial measurement overflows. There is no
+            // valid continuation start in that case. Once geometry is repaired,
+            // seed from its current finite measurement; if still unavailable,
+            // solve directly at the prepared target instead of interpolating
+            // from a fabricated value. Only a measured satisfied target below
+            // can establish history, including when the first solve needs no
+            // continuation step.
+            let last = history.or_else(|| self.measure_rec(rec).filter(|m| m.is_finite()));
+            if history.is_none() {
+                observe.push((i, v));
+            }
+            let Some(last) = last else { continue };
             if (v - last).abs() <= tol {
                 continue;
             }
             changed.push((i, last, v));
+            if history.is_some() {
+                observe.push((i, v));
+            }
             let n = if rec.def.is_angular() {
                 ((v - last).abs() / (std::f64::consts::PI / 8.0)).ceil()
             } else {
@@ -1199,7 +1216,7 @@ impl System {
         }
         // Dimensions that now hold (also in the parts that did solve when
         // another part failed) are the start of the next continuation.
-        for (i, _, v) in changed {
+        for (i, v) in observe {
             let Some(rec) = self.constraints[i].as_ref() else {
                 continue;
             };
@@ -1212,7 +1229,7 @@ impl System {
                 .measure_rec(rec)
                 .is_some_and(|m| (m - v).abs() <= limit);
             if holds && let Some(rec) = self.constraints[i].as_mut() {
-                rec.last_value = v;
+                rec.last_value = Some(v);
             }
         }
         if result.status == SolveStatus::Converged {

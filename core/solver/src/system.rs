@@ -177,8 +177,9 @@ pub(crate) struct ConstraintRec {
     pub swap: bool,
     /// Internal unknowns (curve parameters) owned by the constraint.
     pub params: Vec<usize>,
-    /// Value at which the dimension was last satisfied (for continuation).
-    pub last_value: f64,
+    /// Finite measured start or last satisfied value (for continuation).
+    /// None when no valid geometric measurement has been established.
+    pub last_value: Option<f64>,
 }
 
 /// Spline geometry for the caller (e.g. to build the kernel curve).
@@ -766,11 +767,11 @@ impl System {
             flip: 1.0,
             swap: false,
             params: Vec::new(),
-            last_value: 0.0,
+            last_value: None,
         };
         self.setup_constraint(&mut rec)?;
         rec.seq = self.next_seq();
-        rec.last_value = self.measure_rec(&rec).unwrap_or(0.0);
+        rec.last_value = self.measure_rec(&rec).filter(|v| v.is_finite());
         self.constraints.push(Some(rec));
         self.invalidate();
         Ok(ConstraintId(self.constraints.len() as u32 - 1))
