@@ -22,6 +22,9 @@
 //! set (an arc touching a line it ends on, mitcad#1774) and the rank drops
 //! there, the analysis is that of a regular point beside it
 //! ([`regular_nearby`]).
+//! A bounded reorthogonalized reference avoids squaring the conditioning
+//! of suspect small components; ordinary/large components retain the
+//! sparse creation-order factor and optimized pin plans.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,9 @@ use crate::solve::{Ctx, Equations, NUDGE, SketchEquations, Work, lm, nudge};
 use crate::sparse::{Factor, Rows, Symbolic};
 use crate::system::System;
 use crate::types::*;
+
+#[path = "analysis_orthogonal.rs"]
+mod orthogonal;
 
 /// Pivot tolerance (squared relative distance of a row from earlier rows).
 const DEP_TOL: f64 = 1e-10;
@@ -88,34 +94,66 @@ fn component_dependencies_within(
     let jac = &work.jac;
     let nrm = unit_norms(comp, jac);
     let n = comp.vars.len();
-    let plan_of = |v: Variant| comp.analysis_plans.get(jac, n, &comp.implicit, v);
-    // With rows that fix unknowns, known columns left out and implicit
-    // rows later where that is exact (mitcad#883); else creation order
-    // with every column.
-    let mut plan = None;
-    if (0..comp.eqs.len()).any(|r| jac.row(r).0.len() == 1) {
-        let p = plan_of(if comp.implicit.is_empty() {
-            Variant::Reduced
-        } else {
-            Variant::Ordered
-        });
-        if p.pins_hold(jac) {
-            plan = Some(p);
-        }
-    }
-    let plan = plan.unwrap_or_else(|| plan_of(Variant::Plain));
-    let ranked =
-        analyse_in(&plan, comp, jac, &nrm, want_determined, dep_tol).unwrap_or_else(|| {
-            // A row factored later depended on others: creation order.
-            let reduced = plan_of(Variant::Reduced);
-            let creation = if reduced.pins_hold(jac) {
-                reduced
+    let sparse = || {
+        let plan_of = |v: Variant| comp.analysis_plans.get(jac, n, &comp.implicit, v);
+        // With rows that fix unknowns, known columns left out and implicit
+        // rows later where that is exact (mitcad#883); else creation order
+        // with every column.
+        let mut plan = None;
+        if (0..comp.eqs.len()).any(|r| jac.row(r).0.len() == 1) {
+            let p = plan_of(if comp.implicit.is_empty() {
+                Variant::Reduced
             } else {
-                plan_of(Variant::Plain)
-            };
-            analyse_in(&creation, comp, jac, &nrm, want_determined, dep_tol)
-                .expect("creation order moves no row")
-        });
+                Variant::Ordered
+            });
+            if p.pins_hold(jac) {
+                plan = Some(p);
+            }
+        }
+        let plan = plan.unwrap_or_else(|| plan_of(Variant::Plain));
+        let ranked =
+            analyse_in(&plan, comp, jac, &nrm, want_determined, dep_tol).unwrap_or_else(|| {
+                // A row factored later depended on others: creation order.
+                let reduced = plan_of(Variant::Reduced);
+                let creation = if reduced.pins_hold(jac) {
+                    reduced
+                } else {
+                    plan_of(Variant::Plain)
+                };
+                analyse_in(&creation, comp, jac, &nrm, want_determined, dep_tol)
+                    .expect("creation order moves no row")
+            });
+        ranked
+    };
+    // An extreme row length can make the raw Gram normalization unreliable
+    // even when the normalized row is perfectly well-conditioned.
+    let ranked = if orthogonal::extreme_lengths(&nrm) {
+        orthogonal::rank(jac, &comp.dcol, &nrm, dep_tol)
+            .map(|direct| direct.ranked(want_determined))
+            .unwrap_or_else(sparse)
+    } else {
+        let mut ranked = sparse();
+        // The ordinary weak-pivot case is numerical ambiguity, not proof
+        // that CAD tolerance/constraint ownership should change. Keep the
+        // sparse rank and dependency decisions; use the direct projection
+        // only when it identifies the same accepted creation-order rows.
+        // In particular, do not change rank-only assembly queries here.
+        if want_determined && orthogonal::weak_pivot(ranked.least_pivot, dep_tol) {
+            if let Some(direct) = orthogonal::rank(jac, &comp.dcol, &nrm, dep_tol) {
+                let direct = direct.ranked(true);
+                if direct.rank == ranked.rank
+                    && direct
+                        .dependent
+                        .iter()
+                        .map(|d| d.0)
+                        .eq(ranked.dependent.iter().map(|d| d.0))
+                {
+                    ranked.determined = direct.determined;
+                }
+            }
+        }
+        ranked
+    };
     let f = &work.f;
     let dependent: Vec<DepRow> = ranked
         .dependent
@@ -168,6 +206,11 @@ pub(crate) fn free_shares(
     let jac = &work.jac;
     let nrm = unit_norms(comp, jac);
     let n = comp.vars.len();
+    if orthogonal::extreme_lengths(&nrm) {
+        if let Some(direct) = orthogonal::rank(jac, &comp.dcol, &nrm, DEP_TOL) {
+            return Some(direct.free_shares());
+        }
+    }
     let plan = comp
         .analysis_plans
         .get(jac, n, &comp.implicit, Variant::Plain);
@@ -176,9 +219,13 @@ pub(crate) fn free_shares(
         .filter(|&i| !factor.skipped[i])
         .map(|i| factor.d[i])
         .collect();
+    let least_pivot = pivots.iter().copied().fold(1.0, f64::min);
+    // For ordinary scales preserve the sparse least-pivot/free-share
+    // pair used by the assembly mobility shortcut. That heuristic is
+    // qualified against separate rank queries, not an independent QR.
     Some(FreeShares {
         rank: pivots.len(),
-        least_pivot: pivots.iter().copied().fold(1.0, f64::min),
+        least_pivot,
         shares: outside_in(
             &plan.gram.sym,
             &factor,
@@ -209,11 +256,20 @@ fn unit_norms(comp: &Component, jac: &Rows) -> Vec<f64> {
     (0..comp.eqs.len())
         .map(|i| {
             let (c, v) = jac.row(i);
-            c.iter()
+            let squared = c
+                .iter()
                 .zip(v)
                 .map(|(&c, &v)| v * v * comp.dcol[c])
-                .sum::<f64>()
-                .sqrt()
+                .sum::<f64>();
+            if squared.is_normal() && squared > 0.0 {
+                squared.sqrt()
+            } else {
+                // Exceptional scales only: a product/sum may overflow or
+                // underflow before sqrt, although the weighted norm fits.
+                c.iter()
+                    .zip(v)
+                    .fold(0.0_f64, |a, (&c, &v)| a.hypot(v * comp.dcol[c].sqrt()))
+            }
         })
         .collect()
 }
@@ -221,6 +277,7 @@ fn unit_norms(comp: &Component, jac: &Rows) -> Vec<f64> {
 /// The rank analysis by a plan, before the residuals.
 struct Ranked {
     rank: usize,
+    least_pivot: f64,
     /// Dependent component rows (ascending), each with its combination of
     /// earlier rows (unit rows in the weighted metric, ascending).
     dependent: Dependent,
@@ -261,8 +318,15 @@ fn analyse_in(
             &comp.dcol,
         ))
     };
+    let least_pivot = factor
+        .d
+        .iter()
+        .zip(&factor.skipped)
+        .filter_map(|(&d, &skipped)| (!skipped).then_some(d))
+        .fold(1.0, f64::min);
     Some(Ranked {
         rank,
+        least_pivot,
         dependent,
         determined,
     })
@@ -302,7 +366,15 @@ fn rank_rows(
         .collect();
     for j in 0..m {
         for p in sym.lp[j]..sym.lp[j + 1] {
-            let den = (full[j] * full[sym.li[p]]).sqrt();
+            let other = full[sym.li[p]];
+            let product = full[j] * other;
+            // Taking the product first can overflow/underflow even when
+            // both individual norms and their geometric mean are finite.
+            let den = if product.is_finite() && product > 0.0 {
+                product.sqrt()
+            } else {
+                full[j].sqrt() * other.sqrt()
+            };
             factor.ax[p] = if den > 0.0 { factor.ax[p] / den } else { 0.0 };
         }
     }
