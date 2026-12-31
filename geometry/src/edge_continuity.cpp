@@ -21,6 +21,8 @@
 #include <Standard_Failure.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
+#include <gp_Circ.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -29,6 +31,7 @@
 #include <gp_Vec.hxx>
 
 #include "mitcad/geometry/input_check.hpp"
+#include "circular_rim_union.hpp"
 
 namespace mitcad::geometry {
 namespace {
@@ -316,6 +319,62 @@ std::vector<EdgeContinuity> edge_continuity(const Shape& body, const std::vector
     }
   }
   return found;
+}
+
+bool is_complete_circular_rim(const Shape& body, const std::vector<int>& edges, const gp_Circ& reference,
+                              const std::array<std::string, 2>& incident_names, double linear_tolerance,
+                              double angular_tolerance) {
+  const CheckedOperation check("circular rim inspection");
+  if (!std::isfinite(linear_tolerance) || linear_tolerance <= 0 ||
+      !std::isfinite(angular_tolerance) || angular_tolerance <= 0 || angular_tolerance >= 1e-3 ||
+      !std::isfinite(reference.Radius()) || reference.Radius() <= linear_tolerance ||
+      incident_names[0].empty() || incident_names[1].empty() || incident_names[0] == incident_names[1]) return false;
+  std::vector<detail::RimArc> arcs;
+  std::set<int> seen;
+  try {
+    for (int index : edges) {
+      if (index < 0 || index >= body.edge_count() || !seen.insert(index).second) return false;
+      const TopoDS_Edge& native = body.edge(index);
+      if (BRep_Tool::Degenerated(native)) return false;
+      // Actual incident faces: do not assume the ordinary cached pair exhausts
+      // the topology. Reject seams, nonmanifold edges and ambiguous provenance.
+      std::vector<std::string> names;
+      for (int f = 0; f < body.face_count(); ++f) {
+        int count = 0;
+        for (TopExp_Explorer it(body.face(f), TopAbs_EDGE); it.More(); it.Next())
+          if (it.Current().IsSame(native)) ++count;
+        if (!count) continue;
+        if (count != 1 || body.face_names(f).size() != 1) return false;
+        names.push_back(body.face_names(f).front());
+      }
+      if (names.size() != 2 || !((names[0] == incident_names[0] && names[1] == incident_names[1]) ||
+                                (names[0] == incident_names[1] && names[1] == incident_names[0]))) return false;
+      const BRepAdaptor_Curve curve(native);
+      if (curve.GetType() != GeomAbs_Circle) return false;
+      const gp_Circ circle = curve.Circle();
+      if (!std::isfinite(circle.Radius()) || std::abs(circle.Radius()-reference.Radius()) > linear_tolerance ||
+          !(circle.Location().Distance(reference.Location()) <= linear_tolerance)) return false;
+      const double direction = circle.Axis().Direction().Dot(reference.Axis().Direction());
+      const double axis_angle = circle.Axis().Direction().Angle(reference.Axis().Direction());
+      if (!std::isfinite(axis_angle) || std::min(axis_angle, 3.14159265358979323846-axis_angle) > angular_tolerance) return false;
+      const double first = curve.FirstParameter(), last = curve.LastParameter();
+      if (!std::isfinite(first) || !std::isfinite(last) || !(last > first)) return false;
+      const gp_Pnt start = curve.Value(direction >= 0 ? first : last);
+      const gp_Vec radial(reference.Location(), start);
+      const auto axes = reference.Position();
+      const double angle = std::atan2(radial.Dot(gp_Vec(axes.YDirection())), radial.Dot(gp_Vec(axes.XDirection())));
+      const int v1 = body.vertex_index(TopExp::FirstVertex(native));
+      const int v2 = body.vertex_index(TopExp::LastVertex(native));
+      if (v1 < 0 || v2 < 0) return false;
+      // Loose stored vertex tolerances cannot hide mismatched curve endpoints.
+      const gp_Pnt p1 = BRep_Tool::Pnt(body.vertex(v1)), p2 = BRep_Tool::Pnt(body.vertex(v2));
+      const gp_Pnt c1 = curve.Value(first), c2 = curve.Value(last);
+      if (!((p1.Distance(c1) <= linear_tolerance && p2.Distance(c2) <= linear_tolerance) ||
+            (p1.Distance(c2) <= linear_tolerance && p2.Distance(c1) <= linear_tolerance))) return false;
+      arcs.push_back({v1, v2, angle, last-first});
+    }
+  } catch (const Standard_Failure&) { return false; }
+  return detail::complete_circular_rim(arcs, angular_tolerance);
 }
 
 } // namespace mitcad::geometry

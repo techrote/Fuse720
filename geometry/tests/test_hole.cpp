@@ -14,12 +14,16 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <TopoDS_Edge.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
 
 #include "check.hpp"
 #include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/edge_continuity.hpp"
 #include "mitcad/geometry/faceops.hpp"
 #include "mitcad/geometry/hole.hpp"
 #include "mitcad/geometry/query.hpp"
@@ -619,6 +623,32 @@ void test_fuse720_counterdrill_shell() {
       CHECK(cover.find_faces(prefix + ".tip").empty());
       CHECK(cover.find_edges(edge(prefix + ".cbore_wall", prefix + ".cdrill")).size() == 1);
       CHECK(cover.find_edges(edge(prefix + ".cdrill", prefix + ".wall")).size() == 1);
+      // Outer mouth vs equal-radius inner seat: the same radius must never
+      // authorize a different lip. Inspect native actual cap and incident wall.
+      const std::string cap = end_cap("F13", 5);
+      const std::array<std::string,2> names{cap, prefix + ".cbore_wall"};
+      const auto mouth = cover.find_edges(edge(names[0], names[1]));
+      const auto inner = cover.find_edges(edge(prefix + ".cbore_wall", prefix + ".cdrill"));
+      const gp_Pnt center = seats.positions[static_cast<std::size_t>(i)].Location();
+      const gp_Circ expected(gp_Ax2(center, gp_Dir(0,0,1)), seat);
+      const gp_Circ wrong_plane(gp_Ax2(center.Translated(gp_Vec(0,0,-p.seat_depth)), gp_Dir(0,0,1)), seat);
+      CHECK(is_complete_circular_rim(cover, mouth, expected, names));
+      CHECK(!is_complete_circular_rim(cover, inner, expected, names));
+      CHECK(!is_complete_circular_rim(cover, inner, expected, {prefix + ".cbore_wall", prefix + ".cdrill"}));
+      CHECK(!is_complete_circular_rim(cover, mouth, wrong_plane, names));
+      const gp_Circ reversed(gp_Ax2(center, gp_Dir(0,0,-1)), seat);
+      CHECK(is_complete_circular_rim(cover, mouth, reversed, {names[1], names[0]}));
+      const gp_Circ wrong_radius(gp_Ax2(center, gp_Dir(0,0,1)), shank);
+      CHECK(!is_complete_circular_rim(cover, mouth, wrong_radius, names));
+      const gp_Circ wrong_center(gp_Ax2(center.Translated(gp_Vec(1,0,0)), gp_Dir(0,0,1)), seat);
+      CHECK(!is_complete_circular_rim(cover, mouth, wrong_center, names));
+      CHECK(!is_complete_circular_rim(base, mouth, expected, names));
+      CHECK(!is_complete_circular_rim(cover, {}, expected, names));
+      if (!mouth.empty()) {
+        auto duplicate = mouth;
+        duplicate.push_back(mouth.front());
+        CHECK(!is_complete_circular_rim(cover, duplicate, expected, names));
+      }
       CHECK(faces_named(base, "F12:hole" + std::to_string(i) + ".tip") == 1);
     }
     CHECK(edge_names_unique(base) && edge_names_unique(cover));
