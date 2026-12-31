@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -283,6 +284,83 @@ void test_strict_correspondence() {
   }
 }
 
+// Rectangular three-section counterpart: side keys of the first section
+// are distinct even when the middle loop order changes. A ruled side is
+// split at the middle section; a smooth side spans the whole height.
+// This tests the actual facade, rather than the independent OCP oracle.
+void test_strict_rectangular_names() {
+  const auto rect = [](const std::string& key, double x, double y, double w, double h) {
+    Region r = g::rectangle_region(x - w / 2.0, y - h / 2.0, w, h);
+    r.name = key;
+    for (std::size_t i = 0; i < r.loops[0].segments.size(); ++i) {
+      r.loops[0].segments[i].name = key + "_" + std::to_string(i);
+    }
+    return r;
+  };
+  g::LoftSpec spec;
+  spec.feature = "F5";
+  spec.sections = {
+      region_at(0, ring(ring(rect("outer0", 0, 0, 50, 34), rect("left0", -11, 0, 6, 11)),
+                        rect("right0", 10, -1, 9, 5))),
+      region_at(14, ring(ring(rect("outer1", 1, 2, 38, 31), rect("right1", 10, 2, 7, 9)),
+                         rect("left1", -9, 1, 8, 6))),
+      region_at(39, ring(ring(rect("outer2", -2, 1, 54, 36), rect("left2", -12, 3, 10, 6)),
+                         rect("right2", 9, 2, 5, 11)))};
+  spec.hollow_loop_matches = {{"left0_0", "left1_0", "left2_0"},
+                              {"right0_0", "right1_0", "right2_0"}};
+  const auto named = [&](const g::Shape& body, bool ruled) {
+    CHECK(BRepCheck_Analyzer(body.occt()).IsValid());
+    CHECK(count_of(body.occt(), TopAbs_SOLID) == 1);
+    std::vector<int> ownership(static_cast<std::size_t>(body.face_count()), 0);
+    for (const std::string prefix : {"outer0", "left0", "right0"}) {
+      for (int edge = 0; edge < 4; ++edge) {
+        const auto sides = body.find_faces(g::face_name("F5", "side", prefix + "_" + std::to_string(edge)));
+        CHECK(sides.size() == static_cast<std::size_t>(ruled ? 2 : 1));
+        for (int i : sides) ++ownership[static_cast<std::size_t>(i)];
+      }
+    }
+    for (const auto& [role, key, cap_area] :
+         {std::tuple<const char*, const char*, double>{"start", "outer0", 1589},
+          {"end", "outer2", 1829}}) {
+      const auto caps = body.find_faces(g::face_name("F5", role, key));
+      CHECK(caps.size() == 1);
+      if (caps.size() == 1) {
+        ++ownership[static_cast<std::size_t>(caps[0])];
+        const TopoDS_Face cap = body.face(caps[0]);
+        CHECK(count_of(cap, TopAbs_WIRE) == 3);
+        CHECK_NEAR_TOL(g::faces_area({cap}), cap_area, 1e-6);
+      }
+    }
+    for (int owners : ownership) CHECK(owners == 1);
+  };
+  for (bool ruled : {true, false}) {
+    spec.ruled = ruled;
+    const ShapePtr body = g::loft(spec);
+    named(*body, ruled);
+    if (ruled) CHECK_NEAR_TOL(g::volume(*body), 54316.0, 1e-3);
+    g::LoftSpec reverse = spec;
+    std::swap(reverse.hollow_loop_matches[0], reverse.hollow_loop_matches[1]);
+    const ShapePtr reversed = g::loft(reverse);
+    named(*reversed, ruled);
+    CHECK_NEAR_TOL(g::volume(*body), g::volume(*reversed), 1e-3);
+    g::LoftSpec edit = spec;
+    edit.sections[1].region.loops[2] = rect("left1", -8, 1, 9, 6).loops[0];
+    named(*g::loft(edit), ruled);
+    g::LoftSpec duplicate = spec;
+    duplicate.sections[0].region.loops[2].segments[1].name = "left0_1";
+    CHECK(throws_with([&] { g::loft(duplicate); }, "ambiguous"));
+    g::LoftSpec sheet = spec;
+    sheet.solid = false;
+    CHECK(throws_with([&] { g::loft(sheet); }, "open solid sketch sections"));
+    for (const auto kind : {g::LoftSection::Kind::Face, g::LoftSection::Kind::Point, g::LoftSection::Kind::Chain}) {
+      g::LoftSpec unsupported = spec;
+      unsupported.sections[1].kind = kind;
+      CHECK(throws_with([&] { g::loft(unsupported); }, "region with holes"));
+    }
+    named(*g::loft(spec), ruled);
+  }
+}
+
 void test_refusals() {
   const Region bottom = ring(round_region(1, 20), round_region(2, 15));
   const Region top = ring(round_region(1, 12), round_region(2, 10));
@@ -308,6 +386,7 @@ MITCAD_BUNDLED_TEST(loft_hollow) {
   test::guarded("holes left out", test::test_holes_left_out);
   test::guarded("refusals", test::test_refusals);
   test::guarded("strict hole correspondence", test::test_strict_correspondence);
+  test::guarded("strict rectangular names", test::test_strict_rectangular_names);
   if (test::failures == 0) {
     std::puts("test_loft_hollow: all checks passed");
   }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace mitcad::geometry::detail {
@@ -23,6 +24,21 @@ inline std::vector<std::vector<std::size_t>> hollow_correspondence(
   for (std::size_t i = 0; i < sections.size(); ++i) {
     if (sections[i].size() < 2) {
       throw std::invalid_argument("section " + std::to_string(i + 1) + ": strict hollow loft needs a region with holes");
+    }
+    // Every segment in a strict section contributes a potential side face
+    // name, even when it is not the anchor chosen in a correspondence row.
+    // Refuse aliasing before any loft/cut can assign ambiguous face identity.
+    std::unordered_set<std::string> names;
+    for (const auto& loop : sections[i]) {
+      if (loop.empty()) {
+        throw std::invalid_argument("section " + std::to_string(i + 1) + ": empty hollow boundary");
+      }
+      for (const auto& key : loop) {
+        if (key.empty() || !names.insert(key).second) {
+          throw std::invalid_argument("section " + std::to_string(i + 1) +
+                                      ": absent or ambiguous hollow boundary segment name");
+        }
+      }
     }
     used[i].resize(sections[i].size(), false);
     used[i][0] = true;
