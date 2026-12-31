@@ -874,6 +874,153 @@ fn previews_do_not_commit_and_the_commit_reuses_them() {
     assert!(b.doc.preview_add(&bad, None).is_err());
 }
 
+#[test]
+fn fuse720_preview_preflight_refusals_discard_previous_result() {
+    for attempt in 0..8 {
+        let mut b = block();
+        let witness_sketch = b.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+        let witness_region = b
+            .doc
+            .add_rectangle(witness_sketch, [100.0, 100.0], &num(10.0), &num(12.0))
+            .unwrap()
+            .region;
+        let witness_feature = b
+            .doc
+            .add_feature(
+                &extrude(witness_sketch, &[&witness_region], 8.0, "new_body", &[]),
+                None,
+            )
+            .unwrap()
+            .uid;
+        let witness_body = BodyUid::new(witness_feature, 0);
+        let witness_history = b.history(witness_body);
+        b.doc.mark_saved();
+        b.doc.set_parameter("d3", 35.0).unwrap();
+        b.doc.undo().unwrap();
+        let before = b.doc.to_json();
+        let revision = b.doc.revision();
+        let depth = b.doc.undo_depth();
+        let undo = b.doc.undo_label().map(str::to_owned);
+        let redo = b.doc.redo_label().map(str::to_owned);
+        let committed = b.history(b.body);
+        let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+        let bad = extrude(
+            b.sketch,
+            &[&"r{c9}".parse().unwrap()],
+            30.0,
+            "new_body",
+            &[],
+        );
+        let mut cold = Document::from_json(&before, MockKernel::default()).unwrap();
+        assert_eq!(
+            b.doc.preview_edit(b.extrude, &good).unwrap().status,
+            FeatureStatus::Ok
+        );
+        assert_ne!(b.doc.preview_body(b.body).unwrap().history, committed);
+        assert!(b.doc.preview_feature().is_some());
+
+        let rejected = match attempt {
+            0 => b.doc.preview_add(&bad, None).is_err(),
+            1 => b.doc.preview_edit(b.extrude, &bad).is_err(),
+            2 => b.doc.preview_add_batch(&good, &[bad], None, None).is_err(),
+            3 => b
+                .doc
+                .preview_add_to(&good, None, Some(crate::ids::ComponentUid(u32::MAX)))
+                .is_err(),
+            4 => b.doc.preview_add(&good, Some(" ")).is_err(),
+            5 => b
+                .doc
+                .preview_add_batch(&good, &[], None, Some(crate::ids::ComponentUid(u32::MAX)))
+                .is_err(),
+            6 => b
+                .doc
+                .preview_add_batch(&good, &[], Some(" "), None)
+                .is_err(),
+            _ => b.doc.preview_edit(FeatureUid(u64::MAX), &good).is_err(),
+        };
+        assert!(rejected, "preflight case {attempt}");
+        assert!(
+            b.doc.preview_feature().is_none(),
+            "stale definition for case {attempt}"
+        );
+        assert!(
+            b.doc.preview_body(b.body).is_none(),
+            "stale shape for case {attempt}"
+        );
+        assert!(
+            b.doc.preview_tool().is_none(),
+            "stale tool for case {attempt}"
+        );
+        assert_eq!(
+            (b.doc.to_json(), b.doc.revision(), b.doc.undo_depth()),
+            (before, revision, depth)
+        );
+        assert_eq!(b.doc.undo_label(), undo.as_deref());
+        assert_eq!(b.doc.redo_label(), redo.as_deref());
+        assert!(!b.doc.is_modified());
+        assert_eq!(b.history(b.body), committed);
+        assert_eq!(b.status(b.extrude), FeatureStatus::Ok);
+        assert_eq!(b.history(witness_body), witness_history);
+        assert_eq!(b.status(witness_feature), FeatureStatus::Ok);
+
+        // A new valid preview and commit must recover exactly as on a freshly
+        // reopened document, without requiring a cache reset or guessed rebind.
+        let fresh = b.doc.preview_edit(b.extrude, &good).unwrap();
+        assert_eq!(fresh.status, FeatureStatus::Ok);
+        b.doc.edit_feature(b.extrude, &good).unwrap();
+        cold.edit_feature(b.extrude, &good).unwrap();
+        assert_eq!(b.doc.to_json(), cold.to_json());
+        assert_eq!(b.history(b.body), cold.body_shape(b.body).unwrap().history);
+        assert_eq!(b.doc.undo_depth(), depth + 1);
+        assert_eq!(b.doc.redo_label(), None);
+        assert_eq!(b.history(witness_body), witness_history);
+        b.doc.undo().unwrap();
+        assert_eq!(b.history(b.body), committed);
+        assert_eq!(b.doc.revision(), revision);
+        b.doc.redo().unwrap();
+        assert_eq!(b.history(witness_body), witness_history);
+        assert_eq!(b.history(b.body), cold.body_shape(b.body).unwrap().history);
+    }
+}
+
+#[test]
+fn fuse720_preview_temporary_marker_is_not_revision_freshness() {
+    let mut b = block();
+    b.doc.mark_saved();
+    b.doc.set_parameter("d3", 35.0).unwrap();
+    b.doc.undo().unwrap();
+    let before = b.doc.to_json();
+    let revision = b.doc.revision();
+    let depth = b.doc.undo_depth();
+    let committed = b.history(b.body);
+    let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+    let original_marker = b.doc.marker();
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_feature().is_some());
+    b.doc.set_temporary_marker(original_marker - 1).unwrap();
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert!(b.doc.preview_feature().is_none());
+    assert!(b.doc.preview_body(b.body).is_none());
+    assert_eq!(b.doc.marker(), original_marker - 1);
+    assert!(b.doc.body_shape(b.body).is_none());
+    assert_eq!(b.doc.redo_label(), Some("Change d3"));
+    b.doc.set_temporary_marker(original_marker).unwrap();
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.doc.to_json(), before);
+    assert_eq!(b.history(b.body), committed);
+    assert!(b.doc.preview_feature().is_none());
+    assert_eq!(b.doc.redo_label(), Some("Change d3"));
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_feature().is_some());
+}
 // Revisions and the saved state (P8).
 #[test]
 fn revisions_tell_the_saved_state_through_undo_and_redo() {

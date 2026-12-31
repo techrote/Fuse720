@@ -7863,6 +7863,10 @@ impl<K: Kernel> Document<K> {
         self.preview_add_to(def, name, None)
     }
 
+    /// Rejected preflight drops the previous preview and its preview-only
+    /// tools, not the document's committed result or the reusable result cache.
+    /// A successful preflight retains those tools for repeated valid previews.
+    ///
     /// Evaluates a feature added to a component (the active one when None)
     /// without committing it, as [`Document::add_feature_to`] would add it
     /// (mitcad#1856: a joint made in the component that holds its picks,
@@ -7876,12 +7880,15 @@ impl<K: Kernel> Document<K> {
         // A component named is checked as add_feature_to checks it.
         let component = match component {
             Some(component) => {
-                self.state.editable(component)?;
+                self.state
+                    .editable(component)
+                    .inspect_err(|_| self.clear_preview())?;
                 component
             }
             None => self.state.assembly.active,
         };
-        self.check_profiles(def)?;
+        self.check_profiles(def)
+            .inspect_err(|_| self.clear_preview())?;
         let beside = self.component_parent_beside(component);
         // Which areas make a body or a component of each (mitcad#7513).
         let numbered = self.with_area_numbers(def, None, component);
@@ -7890,7 +7897,9 @@ impl<K: Kernel> Document<K> {
         let grouped = self.with_group_placements(def, None);
         let def = grouped.as_ref();
         let mut state = self.state_to_edit();
-        let added = state.add_feature_in(def, name, component)?;
+        let added = state
+            .add_feature_in(def, name, component)
+            .inspect_err(|_| self.clear_preview())?;
         state.place_made_beside(added.uid, &[], beside);
         self.preview_state(state, added.uid)
     }
@@ -7911,7 +7920,9 @@ impl<K: Kernel> Document<K> {
     ) -> Result<(PreviewReport, Option<usize>), ModelError> {
         let component = match component {
             Some(component) => {
-                self.state.editable(component)?;
+                self.state
+                    .editable(component)
+                    .inspect_err(|_| self.clear_preview())?;
                 component
             }
             None => self.state.assembly.active,
@@ -7920,10 +7931,12 @@ impl<K: Kernel> Document<K> {
         let mut state = self.state_to_edit();
         let mut uids = Vec::with_capacity(more.len() + 1);
         for (index, def) in std::iter::once(def).chain(more).enumerate() {
-            self.check_profiles(def)?;
+            self.check_profiles(def)
+                .inspect_err(|_| self.clear_preview())?;
             let grouped = self.with_group_placements(def, None);
-            let added =
-                state.add_feature_in(grouped.as_ref(), name.filter(|_| index == 0), component)?;
+            let added = state
+                .add_feature_in(grouped.as_ref(), name.filter(|_| index == 0), component)
+                .inspect_err(|_| self.clear_preview())?;
             state.place_made_beside(added.uid, &[], beside);
             uids.push(added.uid);
         }
@@ -7994,7 +8007,8 @@ impl<K: Kernel> Document<K> {
         def: &FeatureDef<ValueInput>,
         through: Option<usize>,
     ) -> Result<PreviewReport, ModelError> {
-        self.check_profiles(def)?;
+        self.check_profiles(def)
+            .inspect_err(|_| self.clear_preview())?;
         let (made, beside) = self.made_and_beside(uid);
         // Which areas make a body or a component of each (mitcad#7513).
         let active = self.state.assembly.active;
@@ -8005,7 +8019,9 @@ impl<K: Kernel> Document<K> {
         let def = grouped.as_ref();
         let mut state = self.state.clone();
         self.settle_body_directions(&mut state);
-        let (_, kept) = state.edit_feature_keeping(uid, def)?;
+        let (_, kept) = state
+            .edit_feature_keeping(uid, def)
+            .inspect_err(|_| self.clear_preview())?;
         state.place_made_beside(uid, &made, beside);
         // An editor shows the model as the feature finds it, the marker
         // just before the feature: the edit is computed there as a feature
