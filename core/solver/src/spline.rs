@@ -272,7 +272,7 @@ pub(crate) fn interpolate_with<const N: usize>(
     closed: bool,
     tangents: &[Option<[f64; N]>],
 ) -> Option<Interpolation<N>> {
-    if closed && fit.len() < 3 {
+    if (closed && fit.len() < 3) || fit.iter().flatten().any(|v| !v.is_finite()) {
         return None;
     }
     if tangents
@@ -293,10 +293,12 @@ pub(crate) fn interpolate_with<const N: usize>(
     let mut params = vec![0.0];
     let mut total = 0.0;
     for w in fit.windows(2) {
-        total += (0..N)
-            .map(|c| (w[1][c] - w[0][c]).powi(2))
-            .sum::<f64>()
-            .sqrt();
+        // hypot avoids squaring a representable very large or tiny chord.
+        let chord = (0..N).fold(0.0_f64, |len, c| len.hypot(w[1][c] - w[0][c]));
+        total += chord;
+        if !total.is_finite() {
+            return None;
+        }
         params.push(total);
     }
     if total <= 0.0 {
@@ -322,6 +324,9 @@ pub(crate) fn interpolate_with<const N: usize>(
                 .map(|d| d.map(|v| v * total))
         })
         .collect();
+    if targets.iter().flatten().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
     let p = 3;
     let mut knots = vec![0.0; p + 1];
     for (j, &t) in params.iter().enumerate().take(k).skip(1) {
@@ -381,6 +386,11 @@ pub(crate) fn interpolate_with<const N: usize>(
     let mut a: Vec<Vec<f64>> = rows.iter().map(|r| r.0.clone()).collect();
     let mut b: Vec<[f64; N]> = rows.iter().map(|r| r.1).collect();
     let ctrl = solve_dense(&mut a, &mut b)?;
+    // Hidden solver columns must never inherit nonfinite coordinates,
+    // even when all authored inputs were finite.
+    if ctrl.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
     Some(Interpolation {
         params,
         basis,
@@ -462,6 +472,86 @@ mod tests {
             let ed = b.eval(&cd, Dual::var(t, Some(0)), 0);
             assert!((ed.p.x.d[0] - e.d1.x).abs() < 1e-10);
         }
+    }
+
+    // Interpolation is shared by 2D/3D fit-point curves and the hidden
+    // solver controls. A uniform scale must not change the chord parameters.
+    fn assert_scaled_fit_chords(scale: f64) {
+        let fit = [[0.0, 0.0], [1.0, 2.0], [3.0, -1.0], [4.0, 0.0]];
+        let nominal = interpolate(&fit, false).unwrap();
+        let scaled = fit.map(|p| p.map(|v| v * scale));
+        let it = interpolate(&scaled, false).expect("finite nonzero chords");
+        for (a, b) in it.params.iter().zip(&nominal.params) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        assert!(it.total.is_finite() && it.total > 0.0);
+        for (a, b) in it.ctrl.iter().zip(&nominal.ctrl) {
+            for k in 0..2 {
+                assert!((a[k] / scale - b[k]).abs() < 1e-10);
+            }
+        }
+        // Same generic implementation serves spatial and periodic fits.
+        let flat3 = scaled.map(|p| [p[0], p[1], 0.0]);
+        let spatial = interpolate(&flat3, false).expect("finite spatial chords");
+        assert_eq!(it.params, spatial.params);
+        for (a, b) in it.ctrl.iter().zip(&spatial.ctrl) {
+            assert_eq!([a[0], a[1], 0.0], *b);
+        }
+        let closed = interpolate(&scaled, true).expect("finite periodic chords");
+        assert!(closed.ctrl.iter().flatten().all(|v| v.is_finite()));
+        assert_eq!(closed.params.last().copied(), Some(1.0));
+    }
+
+    #[test]
+    fn fit_chords_survive_tiny_scale() {
+        assert_scaled_fit_chords(1e-200);
+    }
+
+    #[test]
+    fn fit_chords_survive_large_scale() {
+        assert_scaled_fit_chords(1e160);
+    }
+
+    #[test]
+    fn invalid_nonfinite_fit_points_are_refused_before_publication() {
+        for points in [
+            [[0.0, 0.0], [f64::NAN, 1.0]],
+            [[0.0, 0.0], [f64::INFINITY, 1.0]],
+        ] {
+            assert!(interpolate(&points, false).is_none(), "{points:?}");
+        }
+    }
+
+    #[test]
+    fn unrepresentable_chords_and_tangent_targets_are_refused() {
+        assert!(interpolate(&[[-f64::MAX, 0.0], [f64::MAX, 0.0]], false).is_none());
+        assert!(
+            interpolate_with(
+                &[[0.0, 0.0], [2.0, 0.0]],
+                false,
+                &[Some([f64::MAX, 0.0])]
+            )
+            .is_none()
+        );
+        // Adjacent identical points remain forbidden.
+        assert!(interpolate(&[[0.0, 0.0], [0.0, 0.0]], false).is_none());
+    }
+
+    #[test]
+    fn fit_rejection_leaves_planar_system_unchanged() {
+        let mut sys = crate::System::new();
+        let p = sys.add_point(0.0, 0.0);
+        let q = sys.add_point(2.0, 0.0);
+        let before = format!("{sys:?}");
+        let ends = [crate::SplineEnd::Natural; 2];
+        assert!(
+            sys.add_fitted_spline_with_tangents(&[p, q], ends, &[Some([f64::MAX, 0.0])])
+                .is_err()
+        );
+        assert_eq!(format!("{sys:?}"), before);
+        let curve = sys.add_fitted_spline(&[p, q], ends).unwrap();
+        let geometry = sys.spline(curve).unwrap();
+        assert!(geometry.control_points.iter().flatten().all(|v| v.is_finite()));
     }
 
     /// Fit points with their own tangent (mitcad#2627): the curve passes
