@@ -287,14 +287,28 @@ impl Factor {
                     y[sym.li[p]] -= self.lx[p] * f;
                 }
             }
-            if reference > 0.0 && dj > tol * reference && accepted < max_rank {
+            if reference.is_finite()
+                && dj.is_finite()
+                && reference > 0.0
+                && dj > tol * reference
+                && accepted < max_rank
+            {
                 accepted += 1;
                 self.skipped[j] = false;
                 self.d[j] = dj;
                 let inv = 1.0 / dj;
                 for p in s..e {
                     let r = sym.li[p];
-                    self.lx[p] = y[r] * inv;
+                    // A finite tiny or huge pivot may have an infinite or
+                    // subnormal reciprocal even when this multiplier is
+                    // entirely representable. Preserve the usual operation
+                    // order for normal reciprocals and divide directly only
+                    // for the exceptional finite pivot.
+                    self.lx[p] = if inv.is_normal() {
+                        y[r] * inv
+                    } else {
+                        y[r] / dj
+                    };
                     y[r] = 0.0;
                 }
             } else {
@@ -586,6 +600,53 @@ mod tests {
             r.ptr.push(r.col.len());
         }
         r
+    }
+
+    #[test]
+    fn factor_extreme_finite_pivots() {
+        let cols = vec![vec![0], vec![0, 1]];
+        let jac = rows_of(&cols, &[vec![1.0], vec![0.5, 1.0]]);
+        let plan = GramPlan::new(&cols, 2, Some(&[0, 1]));
+        let sym = &plan.sym;
+        for scale in [1e-310, 1e-250, 3.0, f64::MAX * 0.5] {
+            let mut f = Factor::new(sym);
+            plan.fill(&jac, &[scale, scale], &mut f, &mut Vec::new(), false);
+            let input_diag = f.adiag.clone();
+            let input_ax = f.ax.clone();
+            assert!(input_diag.iter().all(|x| x.is_finite() && *x > 0.0));
+            assert_eq!(f.factor(sym, 0.0, 1e-14), 0, "positive rank at {scale:e}");
+            let inv = 1.0 / input_diag[0];
+            let expected = if inv.is_normal() { input_ax[0] * inv } else { input_ax[0] / input_diag[0] };
+            assert_eq!(f.lx[0].to_bits(), expected.to_bits(), "ordinary bits or exceptional direct quotient");
+            let mut rhs = [0.5 * scale, -0.75 * scale];
+            f.solve(sym, &mut rhs);
+            assert!((rhs[0] - 1.0).abs() < 1e-12 && (rhs[1] + 1.0).abs() < 1e-12, "solve at {scale:e}: {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn factor_extreme_finite_pivots_keep_rank_refusal() {
+        let cols = vec![vec![0], vec![0]];
+        let jac = rows_of(&cols, &[vec![1.0], vec![1.0]]);
+        let plan = GramPlan::new(&cols, 1, Some(&[0, 1]));
+        let sym = &plan.sym;
+        let mut f = Factor::new(sym);
+        plan.fill(&jac, &[1e-310], &mut f, &mut Vec::new(), false);
+        assert_eq!(f.factor(sym, 0.0, 1e-14), 1, "actually dependent row remains rejected");
+        assert_eq!(f.lx[0], 1.0, "finite coupling before true rank refusal");
+        assert_eq!(f.d[1], 0.0);
+    }
+
+    #[test]
+    fn factor_extreme_finite_pivots_nonfinite_refusal() {
+        let cols = vec![vec![0, 1], vec![0, 1]];
+        let plan = GramPlan::new(&cols, 2, Some(&[0, 1]));
+        let sym = &plan.sym;
+        let mut f = Factor::new(sym);
+        f.adiag = vec![f64::INFINITY, 2.0];
+        f.ax[0] = 0.5;
+        assert_eq!(f.factor_against(sym, 0.0, Some(&[1.0, 2.0]), 1e-14, 2), 1);
+        assert!(f.skipped[0] && !f.skipped[1] && f.d[0] == 0.0 && f.lx[0] == 0.0);
     }
 
     /// Pseudo-random sparse system: solving G x = b must match a dense check.
