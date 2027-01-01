@@ -921,7 +921,11 @@ ShapePtr hole_tool(const HoleSpec& spec) {
   if (spec.positions.empty()) {
     throw std::invalid_argument("the hole has no position");
   }
-  detail::require_positive("hole diameter", spec.diameter);
+  // A press fit's actual size lives solely in its active polygon/rib
+  // dimensions. The ordinary circular diameter is intentionally unused.
+  if (spec.press_fit == PressFit::None) {
+    detail::require_positive("hole diameter", spec.diameter);
+  }
   if (spec.extent == HoleExtent::Distance) {
     detail::require_positive("hole depth", spec.depth);
   }
@@ -968,7 +972,7 @@ ShapePtr hole_tool(const HoleSpec& spec) {
     }
   }
   // The widest radius of a round hole: its counterbore's or countersink's.
-  const double reach = std::max({spec.diameter, spec.counterbore_diameter, spec.countersink_diameter}) / 2.0;
+  const double reach = follow ? std::max({spec.diameter, spec.counterbore_diameter, spec.countersink_diameter}) / 2.0 : 0.0;
   return detail::run("hole", [&] {
     BRep_Builder builder;
     TopoDS_Compound compound;
