@@ -1440,6 +1440,28 @@ fn sign(v: f64) -> f64 {
     if v < 0.0 { -1.0 } else { 1.0 }
 }
 
+/// A geometry-inferred orientation is persistent design intent. NaN must
+/// not fall through the ordinary tie rule, and overflowing intermediate
+/// geometry is not a reliable branch seed either.
+fn inferred_sign(v: f64) -> Result<f64, Error> {
+    if !v.is_finite() {
+        return Err(Error::InvalidValue(
+            "the inferred dimension side must be finite",
+        ));
+    }
+    Ok(sign(v))
+}
+
+fn inferred_angle(a: V2<f64>, b: V2<f64>) -> Result<f64, Error> {
+    let (cross, dot) = (a.cross(b), a.dot(b));
+    if !cross.is_finite() || !dot.is_finite() {
+        return Err(Error::InvalidValue(
+            "the inferred dimension angle must be finite",
+        ));
+    }
+    Ok(cross.atan2(dot))
+}
+
 impl System {
     fn line(&self, e: EntityId) -> Result<(usize, usize), Error> {
         match *self.ent(e)? {
@@ -1495,6 +1517,17 @@ impl System {
         b.sub(a).unit().cross(p.sub(a))
     }
 
+    /// Setup only: check the direction before normalizing (an overflowing
+    /// norm can silently turn a finite vector into zero).
+    fn validate_inferred_direction(&self, a: usize, b: usize) -> Result<(), Error> {
+        if !self.xy(b).sub(self.xy(a)).norm().is_finite() {
+            return Err(Error::InvalidValue(
+                "the inferred dimension direction must be finite",
+            ));
+        }
+        Ok(())
+    }
+
     /// Validates a constraint and fills in the orientation choices and
     /// internal parameters from the current geometry.
     fn setup_constraint(&mut self, rec: &mut ConstraintRec) -> Result<(), Error> {
@@ -1527,7 +1560,7 @@ impl System {
                 let a = self.handle_vector(handle)?;
                 let flip = if reverse { -1.0 } else { 1.0 };
                 let b = self.direction_of(to)?.mulf(flip);
-                let theta = a.cross(b).atan2(a.dot(b));
+                let theta = inferred_angle(a, b)?;
                 rec.flip = flip;
                 rec.side = sign(theta);
             }
@@ -1670,7 +1703,7 @@ impl System {
                 let (b1, b2) = self.line(b)?;
                 let da = self.xy(a2).sub(self.xy(a1));
                 let db = self.xy(b2).sub(self.xy(b1));
-                let phi = da.cross(db).atan2(da.dot(db));
+                let phi = inferred_angle(da, db)?;
                 let alt = wrap_angle(phi + PI);
                 let closer = (alt.abs() - value).abs() < (phi.abs() - value).abs() - 1e-12;
                 let (flip, theta) = if supplement.unwrap_or(closer) {
@@ -1768,13 +1801,15 @@ impl System {
             PointLineDistance { point, line, .. } => {
                 let (a1, a2) = self.line(line)?;
                 let p = self.xy(self.pidx(point)?);
-                rec.side = sign(self.signed_dist(p, a1, a2));
+                self.validate_inferred_direction(a1, a2)?;
+                rec.side = inferred_sign(self.signed_dist(p, a1, a2))?;
             }
             LineDistance { a, b, .. } => {
                 let (a1, a2) = self.line(a)?;
                 let (b1, b2) = self.line(b)?;
                 let mid = self.xy(b1).add(self.xy(b2)).mulf(0.5);
-                rec.side = sign(self.signed_dist(mid, a1, a2));
+                self.validate_inferred_direction(a1, a2)?;
+                rec.side = inferred_sign(self.signed_dist(mid, a1, a2))?;
             }
             TangentDistance {
                 circle,
@@ -1817,11 +1852,19 @@ impl System {
             // A signed one keeps side 1: its value carries the side.
             HorizontalDistance { a, b, signed, .. } => {
                 let (a, b) = (self.xy(self.pidx(a)?), self.xy(self.pidx(b)?));
-                rec.side = if signed { 1.0 } else { sign(b.x - a.x) };
+                rec.side = if signed {
+                    1.0
+                } else {
+                    inferred_sign(b.x - a.x)?
+                };
             }
             VerticalDistance { a, b, signed, .. } => {
                 let (a, b) = (self.xy(self.pidx(a)?), self.xy(self.pidx(b)?));
-                rec.side = if signed { 1.0 } else { sign(b.y - a.y) };
+                rec.side = if signed {
+                    1.0
+                } else {
+                    inferred_sign(b.y - a.y)?
+                };
             }
             Radius { entity, .. } | Diameter { entity, .. } => {
                 self.round(entity)?;
@@ -1857,10 +1900,14 @@ impl System {
             }
             Spacing { a, b, mode, .. } => {
                 if let SpacingMode::Along(e) = mode {
-                    self.line(e)?;
+                    let (p, q) = self.line(e)?;
+                    self.validate_inferred_direction(p, q)?;
                 }
                 if mode != SpacingMode::PointToPoint {
-                    rec.side = sign(self.interval(a, b, mode).unwrap_or(0.0));
+                    let interval = self.interval(a, b, mode).ok_or(Error::InvalidValue(
+                        "the inferred spacing direction is unavailable",
+                    ))?;
+                    rec.side = inferred_sign(interval)?;
                 }
             }
             // Points on offsets of curves (mitcad#2278).
