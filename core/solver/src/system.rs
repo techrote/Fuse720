@@ -359,10 +359,20 @@ impl System {
                 "an elliptical arc needs distinct end points",
             ));
         }
-        let b = self.new_param(minor_radius, ParamKind::Length, 1.0);
-        let ts0 = self.ellipse_angle(c, a, b, s);
-        let te0 = self.ellipse_angle(c, a, b, e);
+        // Compute both hidden end parameters before allocating anything.
+        // Imported points can temporarily be invalid; accepting an
+        // unrepresentable seed would make repaired points alone insufficient.
+        let (ts0, te0) = (
+            self.checked_arc_end_seed(c, a, minor_radius, s)?,
+            self.checked_arc_end_seed(c, a, minor_radius, e)?,
+        );
         let w = self.ellipse_param_weight(c, a);
+        if !positive(w) {
+            return Err(Error::InvalidValue(
+                "the elliptical arc seed weight must be finite",
+            ));
+        }
+        let b = self.new_param(minor_radius, ParamKind::Length, 1.0);
         let ts = self.new_param(ts0, ParamKind::Angle, w);
         let te = self.new_param(te0, ParamKind::Angle, w);
         Ok(self.add_entity(EntityData::EllipticalArc {
@@ -390,6 +400,27 @@ impl System {
         let d = self.xy(p).sub(cv);
         let minor = self.params[b];
         (d.dot(u.perp()) / minor).atan2(d.dot(u) / big)
+    }
+
+    /// A finite, representable angular seed for an elliptical arc end.
+    /// Do not select a persistent angle from an overflowed normalization:
+    /// atan2 can return a finite angle even when its inputs are infinite.
+    fn checked_arc_end_seed(&self, c: usize, a: usize, minor: f64, p: usize) -> Result<f64, Error> {
+        let cv = self.xy(c);
+        let av = self.xy(a).sub(cv);
+        let big = av.norm();
+        let invalid = Error::InvalidValue("the elliptical arc end seed must be finite");
+        if !positive(big) || !positive(minor) {
+            return Err(invalid);
+        }
+        let u = av.unit();
+        let d = self.xy(p).sub(cv);
+        let y = d.dot(u.perp()) / minor;
+        let x = d.dot(u) / big;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid);
+        }
+        Ok(y.atan2(x))
     }
 
     /// Adds a B-spline by control points. `weights` default to 1 (a
@@ -965,11 +996,22 @@ impl System {
             te,
         } = *self.ent(e)?
         {
-            for (p, t) in [(s, ts), (end, te)] {
-                let now = self.ellipse_angle(c, a, b, p);
+            // Validate the pair before committing either end. Preserve the
+            // previous sweep across the periodic seam and on any refusal.
+            let reseat = |p, t: usize| -> Result<f64, Error> {
+                let now = self.checked_arc_end_seed(c, a, self.params[b], p)?;
                 let was = self.params[t];
-                self.params[t] = was + wrap_angle(now - was);
-            }
+                let next = was + wrap_angle(now - was);
+                if !next.is_finite() {
+                    return Err(Error::InvalidValue(
+                        "the elliptical arc end seed must be finite",
+                    ));
+                }
+                Ok(next)
+            };
+            let (next_start, next_end) = (reseat(s, ts)?, reseat(end, te)?);
+            self.params[ts] = next_start;
+            self.params[te] = next_end;
         }
         Ok(())
     }
