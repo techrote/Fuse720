@@ -69,12 +69,27 @@ gp_Ax2 axes_at(const Frame& frame, const gp_Pnt2d& center, double rotation) {
   return gp_Ax2(frame.point(center), frame.normal(), gp_Dir(x));
 }
 
-// Counter-clockwise end angle after the start angle.
-double end_after(double start, double end) {
-  while (end <= start) {
-    end += kTwoPi;
+// A conic trim describes one positive counter-clockwise period at most.
+// Work in a bounded parameter interval so imported angles on equivalent
+// distant turns cannot accumulate error by repeatedly adding 2*pi.
+// Preserve an already meaningful single-turn difference, including equal
+// endpoints (the existing full-period convention), without separately
+// reducing near-coincident angles and mistaking a full turn for a tiny arc.
+std::pair<double, double> conic_trim(double start, double end) {
+  require_finite("start angle", start);
+  require_finite("end angle", end);
+  const double first = std::remainder(start, kTwoPi);
+  double sweep = end - start;
+  if (!std::isfinite(sweep) || std::abs(sweep) > kTwoPi) {
+    sweep = std::remainder(end, kTwoPi) - first;
   }
-  return end;
+  if (sweep <= 0.0) {
+    sweep += kTwoPi;
+  }
+  if (sweep <= 0.0) {
+    sweep = kTwoPi;
+  }
+  return {first, first + sweep};
 }
 
 TopoDS_Edge edge_from(BRepBuilderAPI_MakeEdge& maker, const Segment& segment) {
@@ -105,9 +120,8 @@ TopoDS_Edge make_edge(const Frame& frame, const Segment& s) {
       BRepBuilderAPI_MakeEdge maker(circle);
       return edge_from(maker, s);
     }
-    require_finite("start angle", s.start_angle);
-    require_finite("end angle", s.end_angle);
-    BRepBuilderAPI_MakeEdge maker(circle, s.start_angle, end_after(s.start_angle, s.end_angle));
+    const auto [first, last] = conic_trim(s.start_angle, s.end_angle);
+    BRepBuilderAPI_MakeEdge maker(circle, first, last);
     return edge_from(maker, s);
   }
   case SegmentKind::Ellipse:
@@ -121,7 +135,8 @@ TopoDS_Edge make_edge(const Frame& frame, const Segment& s) {
       BRepBuilderAPI_MakeEdge maker(ellipse);
       return edge_from(maker, s);
     }
-    BRepBuilderAPI_MakeEdge maker(ellipse, s.start_angle, end_after(s.start_angle, s.end_angle));
+    const auto [first, last] = conic_trim(s.start_angle, s.end_angle);
+    BRepBuilderAPI_MakeEdge maker(ellipse, first, last);
     return edge_from(maker, s);
   }
   case SegmentKind::BSpline: {
