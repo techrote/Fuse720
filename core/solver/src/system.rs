@@ -1445,11 +1445,19 @@ fn sign(v: f64) -> f64 {
 /// geometry is not a reliable branch seed either.
 fn inferred_sign(v: f64) -> Result<f64, Error> {
     if !v.is_finite() {
-        return Err(Error::InvalidValue(
-            "the inferred dimension side must be finite",
-        ));
+        return Err(Error::InvalidValue("the inferred side must be finite"));
     }
     Ok(sign(v))
+}
+
+/// Choose a persisted nearest correspondence only from representable distances.
+fn inferred_nearer(first: f64, second: f64) -> Result<bool, Error> {
+    if !first.is_finite() || !second.is_finite() {
+        return Err(Error::InvalidValue(
+            "the inferred correspondence distances must be finite",
+        ));
+    }
+    Ok(first < second)
 }
 
 fn inferred_angle(a: V2<f64>, b: V2<f64>) -> Result<f64, Error> {
@@ -1521,9 +1529,7 @@ impl System {
     /// norm can silently turn a finite vector into zero).
     fn validate_inferred_direction(&self, a: usize, b: usize) -> Result<(), Error> {
         if !self.xy(b).sub(self.xy(a)).norm().is_finite() {
-            return Err(Error::InvalidValue(
-                "the inferred dimension direction must be finite",
-            ));
+            return Err(Error::InvalidValue("the inferred direction must be finite"));
         }
         Ok(())
     }
@@ -1768,8 +1774,10 @@ impl System {
                 let (x1, x2) = self.line(axis)?;
                 match (self.ent(a)?.clone(), self.ent(b)?.clone()) {
                     (EntityData::Line { p1, .. }, EntityData::Line { p1: q1, p2: q2 }) => {
+                        self.validate_inferred_direction(x1, x2)?;
                         let m = self.mirror(self.xy(p1), x1, x2);
-                        rec.swap = m.sub(self.xy(q2)).norm() < m.sub(self.xy(q1)).norm();
+                        rec.swap =
+                            inferred_nearer(m.sub(self.xy(q2)).norm(), m.sub(self.xy(q1)).norm())?;
                     }
                     (EntityData::Circle { .. }, EntityData::Circle { .. })
                     | (EntityData::Arc { .. }, EntityData::Arc { .. }) => {}
@@ -1787,7 +1795,10 @@ impl System {
                 match (self.ent(a)?.clone(), self.ent(b)?.clone()) {
                     (EntityData::Line { p1, .. }, EntityData::Line { p1: q1, p2: q2 }) => {
                         let turned = o.mulf(2.0).sub(self.xy(p1));
-                        rec.swap = turned.sub(self.xy(q2)).norm() < turned.sub(self.xy(q1)).norm();
+                        rec.swap = inferred_nearer(
+                            turned.sub(self.xy(q2)).norm(),
+                            turned.sub(self.xy(q1)).norm(),
+                        )?;
                     }
                     (EntityData::Circle { .. }, EntityData::Circle { .. })
                     | (EntityData::Arc { .. }, EntityData::Arc { .. }) => {}
@@ -2224,7 +2235,8 @@ impl System {
             (0, 1) => {
                 let (p1, p2) = self.line(lo)?;
                 let (c, _) = self.round(hi)?;
-                rec.side = sign(self.signed_dist(self.xy(c), p1, p2));
+                self.validate_inferred_direction(p1, p2)?;
+                rec.side = inferred_sign(self.signed_dist(self.xy(c), p1, p2))?;
             }
             (1, 1) => {
                 let (c1, r1) = self.round(lo)?;
@@ -2232,7 +2244,11 @@ impl System {
                 let d = self.xy(c2).sub(self.xy(c1)).norm();
                 let ext = (d - (r1 + r2)).abs();
                 let int = (d - (r1 - r2).abs()).abs();
-                rec.side = if int < ext { sign(r1 - r2) } else { 0.0 };
+                rec.side = if inferred_nearer(int, ext)? {
+                    inferred_sign(r1 - r2)?
+                } else {
+                    0.0
+                };
             }
             (_, 2) => {
                 // Interior tangency needs a contact parameter; an end-point
