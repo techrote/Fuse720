@@ -1080,6 +1080,77 @@ fn fuse720_checkpoint_preserves_held_marker_side() {
     }
 }
 
+#[test]
+fn fuse720_checkpoint_restores_ongoing_undo_grouping() {
+    for transaction in [false, true] {
+        for grouped in [false, true] {
+            let mut b = block();
+            let mut control = block();
+            for doc in [&mut b.doc, &mut control.doc] {
+                if grouped {
+                    doc.merge_undo_as_made(Some((doc.undo_depth(), "Keep working")));
+                }
+                doc.set_parameter("d1", 60.0).unwrap();
+                doc.set_parameter("d2", 45.0).unwrap();
+            }
+            let before = b.doc.to_json();
+            let revision = b.doc.revision();
+            let depth = b.doc.undo_depth();
+            let disturb = |doc: &mut Document<MockKernel>| {
+                if grouped {
+                    doc.merge_undo_as_made(None);
+                } else {
+                    doc.merge_undo_as_made(Some((doc.undo_depth(), "Discarded work")));
+                }
+                doc.set_parameter("d1", 100.0).unwrap();
+                doc.set_parameter("d3", 30.0).unwrap();
+            };
+            if transaction {
+                let result = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                    disturb(doc);
+                    Err(ModelError::Cancelled)
+                });
+                assert_eq!(result, Err(ModelError::Cancelled));
+            } else {
+                let token = b.doc.begin_command().unwrap();
+                disturb(&mut b.doc);
+                b.doc.restore_command(&token).unwrap();
+                b.doc.discard_command(&token).unwrap();
+            }
+            assert_eq!(b.doc.to_json(), before);
+            assert_eq!((b.doc.revision(), b.doc.undo_depth()), (revision, depth));
+            assert_eq!(b.doc.undo_label(), control.doc.undo_label());
+            for doc in [&mut b.doc, &mut control.doc] {
+                doc.set_parameter("d1", 80.0).unwrap();
+                doc.set_parameter("d2", 55.0).unwrap();
+                doc.set_parameter("d3", 37.0).unwrap();
+                doc.merge_undo_as_made(None);
+            }
+            assert_eq!(b.doc.to_json(), control.doc.to_json());
+            assert_eq!(
+                b.doc.undo_depth(),
+                control.doc.undo_depth(),
+                "transaction={transaction} grouped={grouped}: leaked history grouping"
+            );
+            assert_eq!(b.history(b.body), control.history(control.body));
+            let final_state = b.doc.to_json();
+            let final_depth = b.doc.undo_depth();
+            // Compare every history step, not simply the last label or count.
+            for _ in 0..final_depth {
+                assert_eq!(b.doc.undo(), control.doc.undo());
+                assert_eq!(b.doc.to_json(), control.doc.to_json());
+                assert_eq!(b.doc.redo_label(), control.doc.redo_label());
+            }
+            for _ in 0..final_depth {
+                assert_eq!(b.doc.redo(), control.doc.redo());
+                assert_eq!(b.doc.to_json(), control.doc.to_json());
+            }
+            assert_eq!(b.doc.to_json(), final_state);
+            assert_eq!(b.history(b.body), control.history(control.body));
+        }
+    }
+}
+
 // Revisions and the saved state (P8).
 #[test]
 fn revisions_tell_the_saved_state_through_undo_and_redo() {

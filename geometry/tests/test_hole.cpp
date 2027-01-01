@@ -7,6 +7,12 @@
 #include <string>
 
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BRep_Builder.hxx>
+#include <ShapeBuild_ReShape.hxx>
+#include <ShapeUpgrade_ShapeDivideClosedEdges.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -26,6 +32,7 @@
 #include "mitcad/geometry/edge_continuity.hpp"
 #include "mitcad/geometry/faceops.hpp"
 #include "mitcad/geometry/hole.hpp"
+#include "mitcad/geometry/persist.hpp"
 #include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/reference.hpp"
 
@@ -715,6 +722,118 @@ void test_fuse720_counterdrill_shell() {
   }
 }
 
+// A real counterdrill with an OCCT-split circular interface, not synthetic
+// parameter intervals. Closed-edge division keeps the incident faces while
+// replacing the native circles by arcs. Provenance uses the operation's exact
+// replacement map, not geometric proximity or inferred face indices.
+void test_fuse720_split_rim() {
+  const ShapePtr lid = extrude("F20", {rectangle(1, 0, 0, 60, 40)}, 0, 5);
+  HoleSpec seat;
+  seat.feature = "F21";
+  seat.type = HoleType::Counterdrill;
+  seat.diameter = 3.6;
+  seat.counterbore_diameter = 7;
+  seat.counterbore_depth = 0.4;
+  seat.countersink_angle = 2 * std::atan(1.7 / 1.6);
+  seat.extent = HoleExtent::ThroughAll;
+  seat.positions = {gp_Ax1(gp_Pnt(15, 20, 5), gp_Dir(0,0,-1)),
+                    gp_Ax1(gp_Pnt(45, 20, 5), gp_Dir(0,0,-1))};
+  seat.bodies = {lid};
+  const auto cut = boolean(BooleanOp::Cut, {lid.get()}, *hole_tool(seat));
+  CHECK(cut.pieces.size() == 1);
+  if (cut.pieces.size() != 1) return;
+  const Shape& cover = *cut.pieces.front().shape;
+  const auto original_volume = volume(cover);
+  const std::array<std::string,2> names{end_cap("F20", 1), "F21:hole0.cbore_wall"};
+  const gp_Circ expected(gp_Ax2(gp_Pnt(15,20,5), gp_Dir(0,0,1)), 3.5);
+  const gp_Circ lower(gp_Ax2(gp_Pnt(15,20,4.6), gp_Dir(0,0,1)), 3.5);
+  const gp_Circ other(gp_Ax2(gp_Pnt(45,20,5), gp_Dir(0,0,1)), 3.5);
+  CHECK(find_complete_named_circular_rim(cover, expected, names).size() == 1);
+  {
+    BRepBuilderAPI_Copy copy(cover.occt());
+    ShapeUpgrade_ShapeDivideClosedEdges divide(copy.Shape());
+    divide.SetNbSplitPoints(1);
+    CHECK(divide.Perform());
+    const TopoDS_Shape result = divide.Result();
+    CHECK(!result.IsNull());
+    if (result.IsNull()) return;
+    std::vector<Shape::NamedFace> mapped;
+    for (int f = 0; f < cover.face_count(); ++f) {
+      const TopoDS_Shape face = divide.GetContext()->Apply(copy.ModifiedShape(cover.face(f)));
+      CHECK(face.ShapeType() == TopAbs_FACE);
+      if (face.ShapeType() == TopAbs_FACE) mapped.push_back({face, cover.face_names(f)});
+    }
+    const Shape split(result, mapped);
+    CHECK(BRepCheck_Analyzer(split.occt()).IsValid());
+    CHECK(split.face_count() == cover.face_count() && split.edge_count() > cover.edge_count());
+    CHECK_NEAR_TOL(volume(split), original_volume, 1e-9);
+    CHECK(faces_named(split, names[0]) == 1 && faces_named(split, names[1]) == 1);
+    const auto joined = find_complete_named_circular_rim(split, expected, names);
+    std::printf("split-rim real edges=%zu faces=%d volume=%.8f\n",
+                joined.size(), split.face_count(), volume(split));
+    CHECK(joined.size() == 2);
+    if (joined.size() != 2) return;
+    CHECK(is_complete_circular_rim(split, joined, expected, names));
+    CHECK(find_complete_named_circular_rim(split, expected, {names[1], names[0]}) == joined);
+    auto permuted = joined;
+    std::reverse(permuted.begin(), permuted.end());
+    CHECK(is_complete_circular_rim(split, permuted, expected, names));
+    auto incomplete = joined;
+    incomplete.pop_back();
+    CHECK(!is_complete_circular_rim(split, incomplete, expected, names));
+    auto duplicated = joined;
+    duplicated.push_back(joined.front());
+    CHECK(!is_complete_circular_rim(split, duplicated, expected, names));
+    CHECK(find_complete_named_circular_rim(split, lower, names).empty());
+    CHECK(find_complete_named_circular_rim(split, other, names).empty());
+    const auto inner = find_complete_named_circular_rim(split, lower,
+        {"F21:hole0.cbore_wall", "F21:hole0.cdrill"});
+    CHECK(inner.size() == joined.size());
+    CHECK(!is_complete_circular_rim(split, inner, expected, names));
+    CHECK(!is_complete_circular_rim(split, inner, expected,
+        {"F21:hole0.cbore_wall", "F21:hole0.cdrill"}));
+
+    // Actual geometry persistence round-trip, including the native B-rep and
+    // its face provenance. Edge indices are local to each revision.
+    const auto reopened = deserialize_shape(serialize_shape(split));
+    CHECK(BRepCheck_Analyzer(reopened->occt()).IsValid());
+    CHECK(reopened->face_count() == split.face_count());
+    CHECK(reopened->edge_count() == split.edge_count());
+    CHECK_NEAR_TOL(volume(*reopened), original_volume, 1e-9);
+    const auto reopened_rim = find_complete_named_circular_rim(*reopened, expected, names);
+    CHECK(reopened_rim.size() == 2);
+    CHECK(is_complete_circular_rim(*reopened, reopened_rim, expected, names));
+    CHECK(find_complete_named_circular_rim(*reopened, lower, names).empty());
+    // Replace one true arc by an independent coincident copy. The angular
+    // coverage is still identical but the native vertices do not connect.
+    // This adversary deliberately comprises two solids; it is not a valid
+    // document repair target regardless of the geometric coincidence.
+    BRepBuilderAPI_Copy independent(split.occt());
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    builder.Add(compound, split.occt());
+    builder.Add(compound, independent.Shape());
+    std::vector<Shape::NamedFace> both_names;
+    for (int f = 0; f < split.face_count(); ++f) {
+      both_names.push_back({split.face(f), split.face_names(f)});
+      both_names.push_back({independent.ModifiedShape(split.face(f)), split.face_names(f)});
+    }
+    const Shape both(compound, both_names);
+    std::vector<int> mixed;
+    for (std::size_t i = 0; i < joined.size(); ++i) {
+      const auto& edge = split.edge(joined[i]);
+      const TopoDS_Edge member = i == 0 ? TopoDS::Edge(independent.ModifiedShape(edge)) : edge;
+      mixed.push_back(both.edge_index(member));
+    }
+    CHECK(std::all_of(mixed.begin(), mixed.end(), [](int i) { return i >= 0; }));
+    CHECK(both.edge_index(split.edge(joined.front())) != mixed.front());
+    CHECK(!is_complete_circular_rim(both, mixed, expected, names));
+    CHECK(find_complete_named_circular_rim(both, expected, names).empty());
+  }
+  CHECK(find_complete_named_circular_rim(cover, expected, names).size() == 1);
+  CHECK_NEAR_TOL(volume(cover), original_volume, 1e-9);
+}
 } // namespace
 
 void hole_tests() {
@@ -728,6 +847,7 @@ void hole_tests() {
   guarded("test_follow_target", test_follow_target);
   guarded("test_to_next", test_to_next);
   guarded("test_fuse720_counterdrill_shell", test_fuse720_counterdrill_shell);
+  guarded("test_fuse720_split_rim", test_fuse720_split_rim);
 }
 
 } // namespace test

@@ -2788,6 +2788,7 @@ struct CommandCheckpoint {
     saved_revision: Option<u64>,
     pub undo: Vec<Step>,
     redo: Vec<Step>,
+    undo_merged: Option<(usize, String)>,
     pose_history: pose_history::PoseHistory,
     // A temporarily rolled-back marker also remembers its side of entries.
     marker_side: Option<timeline_entries::MarkerSide>,
@@ -7302,6 +7303,7 @@ impl<K: Kernel> Document<K> {
             saved_revision: self.saved_revision,
             undo: self.undo.clone(),
             redo: self.redo.clone(),
+            undo_merged: self.undo_merged.clone(),
             pose_history: self.pose_history.clone(),
             marker_side: self.marker_side.clone(),
         }
@@ -7328,6 +7330,7 @@ impl<K: Kernel> Document<K> {
         self.saved_revision = checkpoint.saved_revision;
         self.undo = checkpoint.undo.clone();
         self.redo = checkpoint.redo.clone();
+        self.undo_merged = checkpoint.undo_merged.clone();
         self.pose_history
             .go_back_to(checkpoint.pose_history.clone());
         self.marker_side = checkpoint.marker_side.clone();
@@ -7456,6 +7459,7 @@ impl<K: Kernel> Document<K> {
         self.saved_revision = start.saved_revision;
         self.undo = start.undo;
         self.redo = start.redo;
+        self.undo_merged = start.undo_merged;
         self.pose_history.go_back_to(start.pose_history);
         self.marker_side = start.marker_side;
         self.clear_preview();
