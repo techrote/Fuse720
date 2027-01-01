@@ -3434,6 +3434,9 @@ impl<K: Kernel> Document<K> {
         let mut result = recompute(&self.kernel, &self.state, &mut fresh, monitor)?;
         fresh.store = self.cache.store.take();
         self.cache = fresh;
+        // A fresh result invalidates previews of the prior evaluation,
+        // even when no measured value changed and there is no undo step.
+        self.clear_preview();
         // The fresh cache has none of a sketch edit's held results
         // (mitcad#4952): they would only take memory.
         self.release_held_results();

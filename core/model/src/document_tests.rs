@@ -1561,3 +1561,114 @@ fn a_recompute_stops_where_an_evaluation_runs_past_its_time() {
     assert_eq!(b.status(fillet), FeatureStatus::Ok);
     assert_eq!(b.status(cut), FeatureStatus::Ok);
 }
+
+#[test]
+fn fuse720_full_rebuild_invalidates_preview_without_editing_history() {
+    use crate::RecomputeMonitor;
+    use std::sync::Arc;
+
+    let mut b = block();
+    b.doc.mark_saved();
+    b.doc.set_parameter("d3", 35.0).unwrap();
+    b.doc.undo().unwrap();
+    let original = b.doc.to_json();
+    let revision = b.doc.revision();
+    let depth = b.doc.undo_depth();
+    let undo = b.doc.undo_label().map(str::to_owned);
+    let redo = b.doc.redo_label().map(str::to_owned);
+    let committed = b.history(b.body);
+    let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+
+    // A stopped rebuild never replaced the committed geometry or its preview.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.cancel();
+    b.doc.set_monitor(Some(monitor));
+    assert!(matches!(
+        b.doc.try_recompute_all(),
+        Err(ModelError::Cancelled)
+    ));
+    b.doc.set_monitor(None);
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+    assert_eq!(b.doc.to_json(), original);
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+
+    let (stats, changed) = b.doc.try_recompute_all().unwrap();
+    assert!(
+        !changed,
+        "a cache rebuild need not allocate a definition revision"
+    );
+    assert!(stats.evaluated.contains(&b.extrude));
+    assert_eq!(b.doc.to_json(), original);
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.doc.undo_label(), undo.as_deref());
+    assert_eq!(b.doc.redo_label(), redo.as_deref());
+    assert_eq!(b.history(b.body), committed);
+    assert!(
+        b.doc.preview_feature().is_none(),
+        "discard pre-rebuild definition"
+    );
+    assert!(
+        b.doc.preview_body(b.body).is_none(),
+        "discard pre-rebuild shape"
+    );
+    assert!(b.doc.preview_tool().is_none(), "discard pre-rebuild tool");
+
+    // The same authored edit can be explicitly previewed and committed again.
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+    b.doc.edit_feature(b.extrude, &good).unwrap();
+    assert_eq!(b.history(b.body), "prism(F2:0..25)");
+    assert!(b.doc.preview_feature().is_none());
+}
+
+#[test]
+fn fuse720_full_rebuild_failure_retires_old_successful_preview() {
+    let mut b = block();
+    let edge = corner(b.extrude, 1, 1);
+    let fillet = b.fillet(&[&edge], 2.0);
+    let edit = def(json!({"type": "fillet", "body": b.body, "edges": [edge], "radius": 3.0}));
+    assert_eq!(
+        b.doc.preview_edit(fillet, &edit).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_body(b.body).is_some());
+
+    // A forced fresh evaluation discovers a failed kernel operation that
+    // the warm preview had evaluated successfully before the rebuild.
+    b.doc.kernel().fail.borrow_mut().insert("fillet");
+    b.doc.try_recompute_all().unwrap();
+    assert!(matches!(b.status(fillet), FeatureStatus::Failed(_)));
+    assert!(
+        b.doc.preview_feature().is_none(),
+        "cannot advertise prior success after upstream failure"
+    );
+    assert!(b.doc.preview_body(b.body).is_none());
+    assert!(b.doc.preview_tool().is_none());
+
+    b.doc.kernel().fail.borrow_mut().remove("fillet");
+    b.doc.try_recompute_all().unwrap();
+    assert_eq!(b.status(fillet), FeatureStatus::Ok);
+    assert_eq!(
+        b.doc.preview_edit(fillet, &edit).unwrap().status,
+        FeatureStatus::Ok
+    );
+}
