@@ -17,6 +17,8 @@
 #include <QtLogging>
 
 #include "Diagnostics.hpp"
+#include "Fuse720SketchSelectionPresets.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "TestSync.hpp"
 #include "UiSizes.hpp"
 
@@ -102,6 +104,17 @@ SelectionFilterPanel::SelectionFilterPanel(std::function<SelectionScope*()> scop
   legend->setToolTip(tr("Click a row to change what a click and a window select"));
   column->addWidget(legend);
 
+  m_presets = fuse720::makeSketchPresetControl(
+      fuse720::activeWorkspaceProfile(), m_scope, [this](const QString& description) {
+        refresh();
+        if (m_changed) {
+          m_changed(description);
+        }
+      }, this);
+  if (m_presets) {
+    column->addWidget(m_presets);
+  }
+
   // The actions are the main window's, so that the test driver finds them
   // also while the menu holding the panel has not been shown.
   QObject* owner = host != nullptr ? static_cast<QObject*>(host) : static_cast<QObject*>(this);
@@ -147,6 +160,9 @@ SelectionFilterPanel::SelectionFilterPanel(std::function<SelectionScope*()> scop
 
 void SelectionFilterPanel::refresh() {
   SelectionScope* scope = m_scope ? m_scope() : nullptr;
+  if (m_presets) {
+    m_presets->setVisible(fuse720::sketchPresetAvailable(fuse720::activeWorkspaceProfile(), scope));
+  }
   const bool project = scope != nullptr && scope->name() == QStringLiteral("project");
   // Intersect's sources (mitcad#1031) have a context of their own too.
   const bool intersect = scope != nullptr && scope->name() == QStringLiteral("intersect");

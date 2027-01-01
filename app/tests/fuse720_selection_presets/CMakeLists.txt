@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.22)
+project(Fuse720SketchSelectionPresetWitness LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(fuse720_selection_presets main.cpp ../../framework/SelectionScope.cpp)
+target_link_libraries(fuse720_selection_presets PRIVATE Qt6::Widgets)
+enable_testing()
+add_test(NAME fuse720_selection_presets COMMAND fuse720_selection_presets)
+set_tests_properties(fuse720_selection_presets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
