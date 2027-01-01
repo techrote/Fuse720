@@ -1055,8 +1055,6 @@ impl System {
                 entity: spline,
                 expected: "a spline",
             })?;
-        let t = self.spline_crossing_near(&basis, &ctrl, self.xy(p1), self.xy(p2), near);
-        self.params[param] = t;
         // The picked place is the user's choice: the solve slides the
         // contact along the spline far more reluctantly than it moves a
         // point (`PICKED_CONTACT_WEIGHT`), not at a hundredth of a point's
@@ -1070,10 +1068,27 @@ impl System {
             .windows(2)
             .map(|w| self.xy(w[1]).sub(self.xy(w[0])).norm())
             .sum();
-        if hi > lo && len.is_finite() {
-            self.weights[param] = PICKED_CONTACT_WEIGHT * (len / (hi - lo)).powi(2).max(1e-6);
-            self.invalidate();
+        let width = hi - lo;
+        let weight = PICKED_CONTACT_WEIGHT * (len / width).powi(2).max(1e-6);
+        if !(near.is_finite()
+            && lo.is_finite()
+            && hi.is_finite()
+            && width.is_finite()
+            && width > 0.0
+            && len.is_finite()
+            && weight.is_finite()
+            && weight > 0.0)
+        {
+            return Err(Error::InvalidValue(
+                "the picked spline contact and its weight must be finite",
+            ));
         }
+        let t = self.spline_crossing_near(&basis, &ctrl, self.xy(p1), self.xy(p2), near)?;
+        // Commit only after both branch and metric are checked; a failed
+        // explicit pick must not move the previous hidden contact or cache.
+        self.params[param] = t;
+        self.weights[param] = weight;
+        self.invalidate();
         Ok(())
     }
 
@@ -1089,41 +1104,67 @@ impl System {
         a: V2<f64>,
         b: V2<f64>,
         near: f64,
-    ) -> f64 {
+    ) -> Result<f64, Error> {
         let c: Vec<V2<f64>> = ctrl.iter().map(|&p| self.xy(p)).collect();
         let (lo, hi) = basis.domain();
-        let near = near.max(lo.min(hi)).min(hi.max(lo));
-        let at = |t: f64| basis.eval(&c, t, 0).p;
-        let target = at(near);
+        let near = near.clamp(lo, hi);
+        let bad = || Error::InvalidValue("the picked spline contact is not representable");
+        let finite = |p: V2<f64>| p.x.is_finite() && p.y.is_finite();
+        if !finite(a)
+            || !finite(b)
+            || c.iter().any(|&p| !finite(p))
+            || basis.knots.iter().any(|k| !k.is_finite())
+        {
+            return Err(bad());
+        }
+        let at = |t: f64| {
+            let p = basis.eval(&c, t, 0).p;
+            if finite(p) { Ok(p) } else { Err(bad()) }
+        };
+        let target = at(near)?;
         let along = b.sub(a);
         let len = along.norm();
-        if !(len.is_finite() && len > 0.0) {
-            return near;
+        if !len.is_finite() {
+            return Err(bad());
+        }
+        if len == 0.0 {
+            return Ok(near);
         }
         let u = along.mulf(1.0 / len);
-        let side = |t: f64| u.cross(at(t).sub(a));
+        let side = |t: f64| {
+            let value = u.cross(at(t)?.sub(a));
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(bad())
+            }
+        };
         let mut best: Option<(f64, f64)> = None;
         let mut keep = |t: f64| {
-            let d = at(t).sub(target).norm();
+            let d = at(t)?.sub(target).norm();
+            if !d.is_finite() {
+                return Err(bad());
+            }
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, t));
             }
+            Ok(())
         };
         let n = 32 * ctrl.len().max(2);
-        let mut prev = (lo, side(lo));
+        let mut prev = (lo, side(lo)?);
         if prev.1 == 0.0 {
-            keep(lo);
+            keep(lo)?;
         }
         for i in 1..=n {
-            let t = lo + (hi - lo) * i as f64 / n as f64;
-            let s = side(t);
+            let t = lo + (hi - lo) * (i as f64 / n as f64);
+            let s = side(t)?;
             if s == 0.0 {
-                keep(t);
+                keep(t)?;
             } else if prev.1 != 0.0 && (prev.1 < 0.0) != (s < 0.0) {
                 let (mut l, mut h, mut sl) = (prev.0, t, prev.1);
                 for _ in 0..100 {
-                    let m = 0.5 * (l + h);
-                    let sm = side(m);
+                    let m = l + (h - l) * 0.5;
+                    let sm = side(m)?;
                     if sm == 0.0 {
                         (l, h) = (m, m);
                         break;
@@ -1134,11 +1175,11 @@ impl System {
                         h = m;
                     }
                 }
-                keep(0.5 * (l + h));
+                keep(l + (h - l) * 0.5)?;
             }
             prev = (t, s);
         }
-        best.map_or(near, |(_, t)| t)
+        Ok(best.map_or(near, |(_, t)| t))
     }
 
     pub fn entity_kind(&self, e: EntityId) -> Option<EntityKind> {
