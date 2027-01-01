@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Ordinary upstream lid failure: shared enclosure, original clean geometry.
+wait-idle
+capture-undo-depth start
+capture-model-number baseBefore '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidBefore '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseBefore} 61037.905407809565 1e-8 0.001
+expect-near ${lidBefore} 42230.24167991836 1e-8 0.001
+mark
+context-menu-logged '^Timeline LidBlank at ' 'Suppress Features'
+wait-log '^Suppress LidBlank: also '
+focus-dialog '^Suppress$'
+button '^Suppress Only This$'
+wait-log '^Suppressed LidBlank$'
+wait-log '^Recompute failed: '
+focus-main
+wait-idle
+expect-undo-depth ${start} 1
+expect-model-bodies 1 61037.905407809565
+expect-model-text '{"query":"properties"}' 'bodies.0.uid' '^F2[.]b0$'
+command file.save
+wait-log '^Saved ' 30
