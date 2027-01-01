@@ -781,10 +781,10 @@ pub(crate) fn nudge(comp: &Component, params: &mut [f64], delta: f64) {
 /// x 3) how far the linearized constraints let the point follow a pull
 /// along each axis. The pull is the one whose step takes the point nearest
 /// the line, the Gauss-Newton step of the distance: `u` minimizes
-/// `|W (r - s0 - B u)|`, `W = I - d dáµ€` (no distance along the line) and
+/// `|W (r - s0 - B u)|`, `W = I - d dÃ¡Âµâ‚¬` (no distance along the line) and
 /// `r` the way to the line's origin, so that a line the point can reach
 /// in one linear step (a planar or slider joint) is reached in one. The
-/// pull has no part in the directions of `Báµ€ W B`'s eigenvalues below
+/// pull has no part in the directions of `BÃ¡Âµâ‚¬ W B`'s eigenvalues below
 /// [`LINE_RANK`] of its largest: where the point may go along the line at
 /// the same distance (the line parallel to the plane it moves in), it
 /// stays where it was along it; where the constraints do not let it go,
@@ -825,7 +825,7 @@ fn line_step(
         std::array::from_fn(|i| across(std::array::from_fn(|r| basis[i][cols[r]]), direction));
     let rest: [f64; 3] = std::array::from_fn(|r| origin[r] - params[comp.vars[cols[r]]] - s0[r]);
     let dot3 = |x: &[f64; 3], y: &[f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    // `Báµ€ W B u = Báµ€ W rest` (`W` symmetric and `W W = W`), only in the
+    // `BÃ¡Âµâ‚¬ W B u = BÃ¡Âµâ‚¬ W rest` (`W` symmetric and `W W = W`), only in the
     // directions the point may go across the line: a way along the line
     // at the same distance, and one the constraints do not allow (where
     // `B` holds only rounding), are left out.
@@ -1741,7 +1741,9 @@ impl System {
     }
 
     /// The constraints whose equations the current geometry does not
-    /// satisfy within `tolerance` (millimetres), ascending.
+    /// satisfy within `tolerance` (millimetres), ascending. A named
+    /// equation with a nonfinite residual is not satisfied, even when
+    /// another coordinate of the same point is valid.
     pub fn violated(&mut self, tolerance: f64) -> Vec<ConstraintId> {
         self.ensure_prepared();
         let prep = self.prepared.as_ref().expect("prepared");
@@ -1751,7 +1753,7 @@ impl System {
             let mut f = vec![0.0; comp.eqs.len()];
             evaluate(prep, comp, &self.params, scale, &mut f, None);
             for (&ei, r) in comp.eqs.iter().zip(&f) {
-                if r.abs() > tolerance
+                if (!r.is_finite() || r.abs() > tolerance)
                     && let Some(c) = prep.eqs[ei].constraint()
                 {
                     out.insert(c);
