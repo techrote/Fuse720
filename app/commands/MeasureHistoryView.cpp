@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "MeasureHistoryView.hpp"
+#include "Fuse720MeasureHistoryFilter.hpp"
+#include "../framework/Fuse720WorkspacePreferences.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -163,6 +165,12 @@ MeasureHistoryView::MeasureHistoryView(const MeasureHistory& history, QWidget* p
   header->addStretch();
   header->addWidget(m_more);
   layout->addLayout(header);
+  m_filter = fuse720::makeMeasureHistoryFilter(fuse720::activeWorkspaceProfile(), this);
+  if (m_filter) {
+    m_filter->hide();
+    layout->addWidget(m_filter);
+    connect(m_filter, &QLineEdit::textChanged, this, [this] { refresh(); });
+  }
   m_list = new QListWidget(this);
   m_list->setObjectName(QStringLiteral("measureHistoryRows"));
   m_list->setProperty(NativeListRowLimitProperty, kShownRows);
@@ -226,6 +234,9 @@ void MeasureHistoryView::refresh() {
   const auto& rows = m_history.rows();
   qDebug().noquote() << QStringLiteral("Measure history: %1 rows").arg(static_cast<int>(rows.size()));
   for (const MeasureHistory::Row& row : rows) {
+    if (m_filter && !fuse720::measureHistoryMatches(m_filter->text(), rowText(row), rowTip(row))) {
+      continue;
+    }
     auto* item = new QListWidgetItem(rowText(row), m_list);
     item->setData(kNumberRole, row.number);
     item->setData(NativeControlIdentifierRole, QStringLiteral("measureHistory.row.%1").arg(row.number));
@@ -241,7 +252,11 @@ void MeasureHistoryView::refresh() {
                               .arg(row.picked, row.values.join(QStringLiteral(", ")),
                                    row.gone ? QStringLiteral(" (gone)") : QString());
   }
-  m_toggle->setText(tr("History (%1)").arg(static_cast<int>(rows.size())));
+  if (m_filter && !m_filter->text().trimmed().isEmpty()) {
+    m_toggle->setText(tr("History (%1 of %2)").arg(m_list->count()).arg(static_cast<int>(rows.size())));
+  } else {
+    m_toggle->setText(tr("History (%1)").arg(static_cast<int>(rows.size())));
+  }
   m_more->setEnabled(!rows.empty());
   fitHeight();
   m_list->setVisible(m_open && m_list->count() > 0);
@@ -259,6 +274,9 @@ void MeasureHistoryView::setOpen(bool open) {
   m_open = open;
   m_toggle->setChecked(open);
   m_toggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+  if (m_filter) {
+    m_filter->setVisible(open);
+  }
   m_list->setVisible(open && m_list->count() > 0);
   TestSync::singleShot(0, this, [this] { logPlaces(); });
 }
