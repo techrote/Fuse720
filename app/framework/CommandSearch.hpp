@@ -276,6 +276,7 @@ private:
   std::function<QString(const QString&)> m_menuCaption;
   std::function<bool(const QString&)> m_navigationBarPinned;
   QLineEdit* m_edit = nullptr;
+  QCheckBox* m_runnableOnly = nullptr; // B-only ordinary search filter
   QTreeWidget* m_list = nullptr;
   // Recent Commands' line for an empty list (mitcad#3492).
   QLabel* m_note = nullptr;
