@@ -769,7 +769,28 @@ impl System {
             params: Vec::new(),
             last_value: None,
         };
-        self.setup_constraint(&mut rec)?;
+        // Setup may allocate private curve-contact parameters. If their
+        // initial values or weights cannot be represented, accepting the
+        // constraint leaves an unknown the caller cannot repair via set_point.
+        // Keep this append-only stage transactional, including setup errors.
+        let first_param = self.params.len();
+        let setup = self.setup_constraint(&mut rec).and_then(|()| {
+            if self.params[first_param..].iter().any(|v| !v.is_finite())
+                || self.weights[first_param..]
+                    .iter()
+                    .any(|w| !w.is_finite() || *w <= 0.0)
+            {
+                Err(Error::InvalidValue("the curve contact seed must be finite"))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = setup {
+            self.params.truncate(first_param);
+            self.weights.truncate(first_param);
+            self.pkind.truncate(first_param);
+            return Err(error);
+        }
         rec.seq = self.next_seq();
         rec.last_value = self.measure_rec(&rec).filter(|v| v.is_finite());
         self.constraints.push(Some(rec));
@@ -2660,5 +2681,40 @@ impl System {
             }
             HandleDir::Handle(h) => self.handle_vector(h),
         }
+    }
+}
+
+// Test actual internal allocation rollback, not only the public constraint count.
+#[cfg(test)]
+mod seed_transaction_tests {
+    use super::*;
+
+    #[test]
+    fn failed_curve_seed_does_not_leave_hidden_storage_or_consume_sequence() {
+        let mut s = System::new();
+        let c = s.add_point(0.0, 0.0);
+        let a = s.add_point(4.0, 0.0);
+        let ellipse = s.add_ellipse(c, a, 2.0).unwrap();
+        let p = s.add_point(f64::NAN, 2.0);
+        let count = s.params.len();
+        let seq = s.seq;
+        for _ in 0..16 {
+            assert!(
+                s.add_constraint(Constraint::PointOnCurve(p, ellipse))
+                    .is_err()
+            );
+            assert_eq!(s.params.len(), count);
+            assert_eq!(s.weights.len(), count);
+            assert_eq!(s.pkind.len(), count);
+            assert_eq!(s.seq, seq);
+            assert_eq!(s.constraints.len(), 0);
+        }
+        s.set_point(p, [0.0, 2.0]).unwrap();
+        s.add_constraint(Constraint::PointOnCurve(p, ellipse))
+            .unwrap();
+        assert_eq!(s.params.len(), count + 1);
+        assert_eq!(s.weights.len(), count + 1);
+        assert_eq!(s.pkind.len(), count + 1);
+        assert_eq!(s.seq, seq + 1);
     }
 }
