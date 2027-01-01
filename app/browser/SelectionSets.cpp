@@ -3,6 +3,7 @@
 
 #include <QJsonValue>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace mitcad {
 namespace {
@@ -79,16 +80,19 @@ QJsonArray setMembersOf(const Selection& items) {
 
 QJsonArray setMembersOf(const QVector<BrowserNode>& nodes) {
   // A feature's row selected selects the bodies it made too (their rows
-  // show the feature in the view): the set takes the feature alone.
-  QStringList features;
+  // show the feature in the view): the set takes the feature alone only
+  // in that same occurrence. A different placement of the definition is
+  // a different selected body, even when the feature UID is shared.
+  QSet<QPair<QString, QString>> features;
   for (const BrowserNode& node : nodes) {
     if (node.type == BrowserNode::Type::Feature) {
-      features << node.uid;
+      features.insert({node.uid, node.occurrence});
     }
   }
   QJsonArray members;
   for (const BrowserNode& node : nodes) {
-    if (node.type == BrowserNode::Type::Body && features.contains(node.uid.section(QLatin1Char('.'), 0, 0))) {
+    if (node.type == BrowserNode::Type::Body &&
+        features.contains({node.uid.section(QLatin1Char('.'), 0, 0), node.occurrence})) {
       continue;
     }
     appendOnce(members, setMemberOf(node));

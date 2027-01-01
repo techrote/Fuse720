@@ -35,7 +35,8 @@ QJsonArray setMembersOf(const Selection& items);
 
 // The members of rows, each once, in their order; the rows a set does not
 // take are left out, and so are the bodies of a feature whose own row is
-// among them (selecting a feature's row selects its bodies' rows too).
+// among them in the same occurrence (selecting a feature's row selects
+// its bodies' rows too, not those in other placements).
 QJsonArray setMembersOf(const QVector<BrowserNode>& nodes);
 
 // Delete on selection set member rows (mitcad#2219): their links go, as
