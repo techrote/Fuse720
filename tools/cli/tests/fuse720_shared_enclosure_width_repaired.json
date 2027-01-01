@@ -1,0 +1,131 @@
+[
+  {
+    "comment": "Independent native reopen oracle for repaired shared enclosure width; never apply to the owner design."
+  },
+  {
+    "expect": {
+      "feature": "F1",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F2",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F6",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F7",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F8",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F9",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F10",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F11",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F12",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F13",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F14",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "body": "F2.b0",
+      "bodies": 2,
+      "volume": 61037.905407809565,
+      "faces": 20,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "body": "F10.b0",
+      "bodies": 2,
+      "volume": 42230.24167991836,
+      "faces": 18,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Width",
+      "value": 112
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Length",
+      "value": 76
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d50",
+      "value": 1.2
+    }
+  }
+]

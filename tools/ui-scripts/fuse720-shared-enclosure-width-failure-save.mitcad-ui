@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+# Shared Width drives both constrained base and lid sketches. A physically
+# impossible base shell must preserve its failed dependants and independent lid.
+wait-idle
+capture-undo-depth start
+expect-model-parameter Width 112 user
+expect-model-bodies 2 103268.14708772793
+command solid.parameters
+wait-log '^Parameters dialog opened$'
+focus-dialog '^Parameters( |$)'
+click-parameter Width 2
+key F2
+wait-log '^Editing parameter Width expression$'
+key ctrl+a
+type 15
+key Return
+wait-log '^Parameter Width expression: 15 = 15 mm$'
+wait-idle
+expect-model-parameter Width 15 user
+button '^OK$'
+focus-main
+wait-idle
+expect-undo-depth ${start} 1
+expect-model-text '{"query":"timeline"}' 'features.2.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.3.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.4.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.5.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.6.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.7.status' '^error$'
+expect-model-text '{"query":"timeline"}' 'features.7.error' 'BaseShell failed'
+expect-model-text '{"query":"timeline"}' 'features.11.status' '^ok$'
+expect-model-text '{"query":"timeline"}' 'features.14.status' '^ok$'
+expect-model-text '{"query":"properties"}' 'bodies.0.uid' '^F2[.]b0$'
+expect-model-text '{"query":"properties"}' 'bodies.1.uid' '^F10[.]b0$'
+capture-model-number baseBroken '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidNarrow '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseBroken} 18240 1e-8 0.001
+expect-near ${lidNarrow} 5370.24167991836 1e-8 0.001
+command file.save
+wait-log '^Saved ' 30
