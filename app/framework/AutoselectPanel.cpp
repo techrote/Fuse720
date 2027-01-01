@@ -20,11 +20,18 @@ AutoselectProfiles AutoselectProfiles::read(const QJsonObject& answer, const QSt
   }
   const std::array<const char*, 4> keys = {"projected", "drawn", "hybrid", "all"};
   for (std::size_t i = 0; i < keys.size(); ++i) {
-    for (const QJsonValue& value : answer.value(QString::fromLatin1(keys[i])).toArray()) {
+    const QJsonArray rows = answer.value(QString::fromLatin1(keys[i])).toArray();
+    QSet<QString> seen;
+    seen.reserve(rows.size());
+    result.groups[i].reserve(rows.size());
+    for (const QJsonValue& value : rows) {
       const QString region = value.toString();
-      const SelectionItem item{SelectKind::Profile, sketch, region, QStringLiteral("plane"), occurrence};
-      if (!region.isEmpty() && !result.groups[i].contains(item)) {
-        result.groups[i].append(item);
+      // Every item in this group has the same sketch and placement. Preserve the
+      // first occurrence and the model's report order while avoiding a linear scan.
+      if (!region.isEmpty() && !seen.contains(region)) {
+        seen.insert(region);
+        result.groups[i].append(
+            {SelectKind::Profile, sketch, region, QStringLiteral("plane"), occurrence});
       }
     }
   }
@@ -32,19 +39,42 @@ AutoselectProfiles AutoselectProfiles::read(const QJsonObject& answer, const QSt
 }
 
 Selection toggleSelectionGroup(const Selection& selected, const Selection& candidates) {
-  Selection result = selected;
-  Selection handled;
+  if (candidates.isEmpty()) {
+    return selected;
+  }
+  // A dense sketch can expose thousands of regions at once. Membership uses
+  // SelectionItem's exact identity (including the occurrence), not its click
+  // payload. The ordered vectors below retain original payload and row order.
+  QSet<SelectionItem> existing;
+  existing.reserve(selected.size());
+  for (const SelectionItem& item : selected) {
+    existing.insert(item);
+  }
+  QSet<SelectionItem> handled;
+  handled.reserve(candidates.size());
+  QSet<SelectionItem> removed;
+  Selection added;
   for (const SelectionItem& item : candidates) {
     if (!item.isValid() || handled.contains(item)) {
       continue;
     }
-    handled.append(item);
-    if (result.contains(item)) {
-      result.removeAll(item);
+    handled.insert(item);
+    if (existing.contains(item)) {
+      removed.insert(item);
     } else {
+      added.append(item);
+    }
+  }
+  // As before, toggling a selected identity removes every duplicate copy,
+  // while untoggled duplicates and unrelated items retain their original order.
+  Selection result;
+  result.reserve(selected.size() + added.size());
+  for (const SelectionItem& item : selected) {
+    if (!removed.contains(item)) {
       result.append(item);
     }
   }
+  result.append(added);
   return result;
 }
 
