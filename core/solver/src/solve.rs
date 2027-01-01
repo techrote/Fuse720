@@ -781,10 +781,10 @@ pub(crate) fn nudge(comp: &Component, params: &mut [f64], delta: f64) {
 /// x 3) how far the linearized constraints let the point follow a pull
 /// along each axis. The pull is the one whose step takes the point nearest
 /// the line, the Gauss-Newton step of the distance: `u` minimizes
-/// `|W (r - s0 - B u)|`, `W = I - d dᵀ` (no distance along the line) and
+/// `|W (r - s0 - B u)|`, `W = I - d dáµ€` (no distance along the line) and
 /// `r` the way to the line's origin, so that a line the point can reach
 /// in one linear step (a planar or slider joint) is reached in one. The
-/// pull has no part in the directions of `Bᵀ W B`'s eigenvalues below
+/// pull has no part in the directions of `Báµ€ W B`'s eigenvalues below
 /// [`LINE_RANK`] of its largest: where the point may go along the line at
 /// the same distance (the line parallel to the plane it moves in), it
 /// stays where it was along it; where the constraints do not let it go,
@@ -825,7 +825,7 @@ fn line_step(
         std::array::from_fn(|i| across(std::array::from_fn(|r| basis[i][cols[r]]), direction));
     let rest: [f64; 3] = std::array::from_fn(|r| origin[r] - params[comp.vars[cols[r]]] - s0[r]);
     let dot3 = |x: &[f64; 3], y: &[f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    // `Bᵀ W B u = Bᵀ W rest` (`W` symmetric and `W W = W`), only in the
+    // `Báµ€ W B u = Báµ€ W rest` (`W` symmetric and `W W = W`), only in the
     // directions the point may go across the line: a way along the line
     // at the same distance, and one the constraints do not allow (where
     // `B` holds only rounding), are left out.
@@ -986,7 +986,9 @@ impl System {
     /// Moves the goals toward their targets as far as the constraints allow
     /// (constraints are hard, goals soft), moving other geometry as little
     /// as possible. Used while the user drags geometry: call it for each
-    /// pointer position.
+    /// pointer position. Overlapping selections may repeat an identical goal;
+    /// it counts once. Different targets for the same unknown are ambiguous
+    /// and refuse the drag without moving any geometry.
     pub fn drag(&mut self, goals: &[DragGoal], opts: &SolveOptions) -> SolveResult {
         self.run(opts, goals)
     }
@@ -1200,7 +1202,7 @@ impl System {
     }
 
     /// Goal unknowns and targets.
-    fn goal_params(&self, goals: &[DragGoal]) -> Vec<(usize, f64)> {
+    fn goal_params(&self, goals: &[DragGoal]) -> Option<Vec<(usize, f64)>> {
         let mut out = Vec::new();
         for g in goals {
             match *g {
@@ -1228,7 +1230,29 @@ impl System {
                 },
             }
         }
-        out
+        // A goal unknown must occur once: Pull::Points uses one gradient
+        // entry and metric weight per column. Repeated selected vertices
+        // otherwise multiply its weight while the gradient overwrites it;
+        // free parameters silently take the last target. Preserve the first
+        // unique occurrence and the normal arithmetic/order. Distinct unknowns
+        // (including constrained points that happen to coincide) stay distinct.
+        if goals.len() > 1 {
+            let mut seen = std::collections::HashMap::with_capacity(out.len());
+            let mut unique = Vec::with_capacity(out.len());
+            for (var, target) in out {
+                if let Some(previous) = seen.get(&var) {
+                    if *previous != target {
+                        return None;
+                    }
+                } else {
+                    seen.insert(var, target);
+                    unique.push((var, target));
+                }
+            }
+            Some(unique)
+        } else {
+            Some(out)
+        }
     }
 
     fn run_prepared(
@@ -1242,7 +1266,11 @@ impl System {
         if !scale.is_finite() || !tol.is_finite() || tol <= 0.0 {
             return Self::invalid_numerics();
         }
-        let goal_params = self.goal_params(goals);
+        let Some(goal_params) = self.goal_params(goals) else {
+            // Invalid input, not a contradiction among hard constraints.
+            // Refuse before even the independent/free goal updates.
+            return Self::invalid_numerics();
+        };
         // Goals on unknowns without equations move freely.
         for &(g, t) in &goal_params {
             if prep.free.contains(&g) {
