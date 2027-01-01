@@ -59,6 +59,7 @@
 #include "DesignFolds.hpp"
 #include "FeatureStatus.hpp"
 #include "Fuse720TimelineReview.hpp"
+#include "Fuse720DependencyReport.hpp"
 #include "../framework/Fuse720WorkspacePreferences.hpp"
 #include "MountRows.hpp"
 #include "TimelineSearch.hpp"
@@ -3102,9 +3103,9 @@ void TimelineWidget::inspectDependencyReadout(const QString& uid, std::uint64_t 
       tr("%1\n%2 dependent feature IDs; %3 other model-reported CAM users (informational only).\n%4\n"
          "This is a dependency read, not a geometry preview, repair check, or predicted edit outcome. "
          "Statuses and marker placement are from the last shown timeline, not a current model revision. No model changes. "
-         "If present, the detail list shows the model-reported feature IDs.")
+         "The report list shows the model-reported feature IDs. Its filter affects only this report.")
           .arg(targetLabel).arg(lines.size()).arg(camCount).arg(markerLabel);
-  message(summary, lines.join(QLatin1Char('\n')));
+  openDialog(fuse720::dependencyReport(this, title, summary, lines));
 }
 
 void TimelineWidget::setGroupCollapsed(const QString& name, bool collapsed) {
