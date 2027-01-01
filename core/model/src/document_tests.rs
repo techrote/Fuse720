@@ -1151,6 +1151,105 @@ fn fuse720_checkpoint_restores_ongoing_undo_grouping() {
     }
 }
 
+#[test]
+fn fuse720_abandoned_history_keeps_pending_deleted_parameter_ownership() {
+    // Deletion is split into separate commands but the UI merges the run as
+    // one. An unrelated empty redo or speculative undo must not lose the
+    // evidence that an orphaned parameter belonged to the deleted feature.
+    for interrupt in ["none", "empty redo", "checkpoint", "transaction"] {
+        for keep_user in [false, true] {
+            let mut b = block();
+            let other = b.circle_extrude("new_body", &[]);
+            b.doc
+                .set_parameter_expression("d5", "d3 / 4", None)
+                .unwrap();
+            if keep_user {
+                b.doc
+                    .add_parameter_expression("keeper", "d3 * 2", None, "")
+                    .unwrap();
+            }
+            let before = b.doc.to_json();
+            let depth = b.doc.undo_depth();
+            let count = b.doc.parameters().len();
+            b.doc.delete_feature(b.extrude, false).unwrap();
+            let orphan = b.doc.parameters().find("d3").unwrap();
+            assert_eq!(b.doc.parameters().owner(orphan), None);
+            assert_eq!(b.doc.parameters().get(orphan).unwrap().value(), 20.0);
+            let intermediate = b.doc.to_json();
+            let revision = b.doc.revision();
+            let intermediate_depth = b.doc.undo_depth();
+            let undo = b.doc.undo_label().map(str::to_owned);
+
+            match interrupt {
+                "none" => (),
+                "empty redo" => assert_eq!(b.doc.try_redo().unwrap(), None),
+                "checkpoint" => {
+                    let token = b.doc.begin_command().unwrap();
+                    assert!(b.doc.try_undo().unwrap().is_some());
+                    assert!(
+                        b.doc
+                            .parameters()
+                            .owner(b.doc.parameters().find("d3").unwrap())
+                            .is_some()
+                    );
+                    b.doc.restore_command(&token).unwrap();
+                    b.doc.discard_command(&token).unwrap();
+                }
+                "transaction" => {
+                    let result = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                        assert!(doc.try_undo().unwrap().is_some());
+                        Err(ModelError::Cancelled)
+                    });
+                    assert_eq!(result, Err(ModelError::Cancelled));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(b.doc.to_json(), intermediate, "{interrupt}");
+            assert_eq!(
+                (b.doc.revision(), b.doc.undo_depth()),
+                (revision, intermediate_depth)
+            );
+            assert_eq!(b.doc.undo_label(), undo.as_deref());
+            assert_eq!(b.doc.redo_label(), None);
+            b.doc.delete_feature(other, false).unwrap();
+            b.doc.merge_undo(depth, "Delete both");
+            assert_eq!(
+                b.doc.parameters().find("d3").is_some(),
+                keep_user,
+                "{interrupt}"
+            );
+            assert!(b.doc.parameters().find("d5").is_none());
+            if keep_user {
+                assert_eq!(
+                    b.doc
+                        .parameters()
+                        .get(b.doc.parameters().find("keeper").unwrap())
+                        .unwrap()
+                        .value(),
+                    40.0
+                );
+                assert_eq!(
+                    b.doc
+                        .parameters()
+                        .get(b.doc.parameters().find("d3").unwrap())
+                        .unwrap()
+                        .value(),
+                    20.0
+                );
+            }
+            assert_eq!(
+                b.doc.parameters().len(),
+                count - if keep_user { 1 } else { 2 }
+            );
+            assert_eq!(b.doc.undo_depth(), depth + 1);
+            let after = b.doc.to_json();
+            assert_eq!(b.doc.try_undo().unwrap().as_deref(), Some("Delete both"));
+            assert_eq!(b.doc.to_json(), before);
+            assert_eq!(b.doc.try_redo().unwrap().as_deref(), Some("Delete both"));
+            assert_eq!(b.doc.to_json(), after);
+        }
+    }
+}
 // Revisions and the saved state (P8).
 #[test]
 fn revisions_tell_the_saved_state_through_undo_and_redo() {

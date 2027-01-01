@@ -2789,6 +2789,8 @@ struct CommandCheckpoint {
     pub undo: Vec<Step>,
     redo: Vec<Step>,
     undo_merged: Option<(usize, String)>,
+    // Pending deletion bookkeeping is part of the history transaction.
+    freed_params: BTreeMap<ParamId, FeatureUid>,
     pose_history: pose_history::PoseHistory,
     // A temporarily rolled-back marker also remembers its side of entries.
     marker_side: Option<timeline_entries::MarkerSide>,
@@ -7304,6 +7306,7 @@ impl<K: Kernel> Document<K> {
             undo: self.undo.clone(),
             redo: self.redo.clone(),
             undo_merged: self.undo_merged.clone(),
+            freed_params: self.freed_params.clone(),
             pose_history: self.pose_history.clone(),
             marker_side: self.marker_side.clone(),
         }
@@ -7331,6 +7334,7 @@ impl<K: Kernel> Document<K> {
         self.undo = checkpoint.undo.clone();
         self.redo = checkpoint.redo.clone();
         self.undo_merged = checkpoint.undo_merged.clone();
+        self.freed_params = checkpoint.freed_params.clone();
         self.pose_history
             .go_back_to(checkpoint.pose_history.clone());
         self.marker_side = checkpoint.marker_side.clone();
@@ -7460,6 +7464,7 @@ impl<K: Kernel> Document<K> {
         self.undo = start.undo;
         self.redo = start.redo;
         self.undo_merged = start.undo_merged;
+        self.freed_params = start.freed_params;
         self.pose_history.go_back_to(start.pose_history);
         self.marker_side = start.marker_side;
         self.clear_preview();
@@ -7528,7 +7533,6 @@ impl<K: Kernel> Document<K> {
     /// Takes the last undo (or redo) step: computes its state, then makes
     /// it the state and the current state a step on the other stack.
     fn step(&mut self, back: bool) -> Result<Option<String>, ModelError> {
-        self.freed_params.clear();
         let from = if back { &mut self.undo } else { &mut self.redo };
         let Some(mut step) = from.pop() else {
             return Ok(None);
@@ -7575,6 +7579,9 @@ impl<K: Kernel> Document<K> {
             from.push(step);
             return Err(error);
         }
+        // Only an actual history move ends the consecutive deletions.
+        // An empty or refused move leaves their bookkeeping intact.
+        self.freed_params.clear();
         let label = step.label.clone();
         let current = self.restore(step);
         // The marker is where the step had it, on its side (mitcad#6671).
