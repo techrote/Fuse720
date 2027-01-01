@@ -11,6 +11,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QTreeWidget;
 class QWidget;
 
@@ -80,12 +81,17 @@ public:
 
 private:
   void refresh();
+  void filterRows();
 
   ParameterSource m_source;
   QComboBox* m_choice = nullptr;
   QLabel* m_summary = nullptr;
   QTreeWidget* m_list = nullptr;
   QLabel* m_empty = nullptr;
+  QLineEdit* m_filter = nullptr;
+  QComboBox* m_reachFilter = nullptr;
+  QLabel* m_filterStatus = nullptr;
+  bool m_hasResult = false;
 };
 
 // Opens Where Used over `from`'s window for `parameters` (the first
