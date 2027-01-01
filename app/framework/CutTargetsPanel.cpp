@@ -24,6 +24,8 @@
 #include "../mcp/LogNames.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "ModelMessages.hpp"
+#include "Fuse720CutScopeReview.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "NoticeLevel.hpp"
 #include "NoticePlaces.hpp"
 #include "PanelTree.hpp"
@@ -346,6 +348,13 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   m_status->setObjectName(QStringLiteral("cut_targets_status"));
   m_status->setWordWrap(true);
   layout->addWidget(m_status);
+  if (fuse720::activeWorkspaceProfile() == fuse720::WorkspaceProfile::B) {
+    m_scopeReview = new QLabel;
+    m_scopeReview->setObjectName(QStringLiteral("fuse720_cut_scope_review"));
+    m_scopeReview->setWordWrap(true);
+    m_scopeReview->setTextFormat(Qt::PlainText);
+    layout->addWidget(m_scopeReview);
+  }
   m_tree = new QTreeWidget;
   panel::setCompactIndentation(m_tree, panel::Indent::Tree);
   m_tree->setObjectName(QStringLiteral("cut_targets_list"));
@@ -396,7 +405,17 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   rebuild();
 }
 
-void CutTargetsPanel::setScope(const QJsonObject& scope) { m_scope = scope; }
+void CutTargetsPanel::setScope(const QJsonObject& scope) {
+  m_scope = scope;
+  updateScopeReview();
+}
+
+void CutTargetsPanel::updateScopeReview() {
+  if (m_scopeReview) {
+    m_scopeReview->setText(fuse720::cutScopeReview(fuse720::activeWorkspaceProfile(), m_scope, m_report,
+                                                m_current && m_scope == m_reportScope));
+  }
+}
 
 void CutTargetsPanel::setPreview(const QJsonObject& report) {
   if (report.isEmpty()) {
@@ -414,6 +433,7 @@ void CutTargetsPanel::setPreview(const QJsonObject& report) {
   clearHover();
   m_tree->setEnabled(true);
   m_report = report;
+  m_reportScope = m_scope;
   rebuild();
 }
 
@@ -458,6 +478,7 @@ void CutTargetsPanel::setComputing(bool computing) {
 
 void CutTargetsPanel::markStale() {
   m_current = false;
+  updateScopeReview();
   clearHover();
   m_tree->setEnabled(false);
   // A checkbox callback may still be on the model's stack. Retain its
@@ -613,6 +634,7 @@ void CutTargetsPanel::rebuild() {
           ? tr("No eligible components intersect the cut. Try Flip: the other direction cuts a component.")
       : rows.isEmpty() ? tr("No eligible components intersect the cut.") : tr("No components selected."));
   m_refreshing = false;
+  updateScopeReview();
   // Where each row is in the window once laid out, for UI tests (also in
   // the command panel's places, logged again when its page scrolls).
   QTimer::singleShot(0, this, [this] {

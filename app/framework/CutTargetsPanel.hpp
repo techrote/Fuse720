@@ -94,6 +94,7 @@ protected:
 
 private:
   void rebuild();
+  void updateScopeReview();
   void highlight(const QModelIndex& index);
   // The line over the list, logged when it changes (for UI tests).
   void setStatus(const QString& text);
@@ -112,12 +113,14 @@ private:
   QJsonArray m_hoveredPlaces;
   QJsonObject m_scope;
   QJsonObject m_report;
+  QJsonObject m_reportScope;
   bool m_current = false;
   bool m_computing = false;
   bool m_refreshing = false;
   bool m_wraps = false; // a row shows a wrapped reason or note
   QTreeWidget* m_tree = nullptr;
   QLabel* m_status = nullptr;
+  QLabel* m_scopeReview = nullptr;
   QPushButton* m_all = nullptr;
   QPushButton* m_none = nullptr;
 };
