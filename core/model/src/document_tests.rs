@@ -1845,3 +1845,98 @@ fn fuse720_saved_observation_rollback_recognizes_checkpoint_saved_later() {
         }
     }
 }
+
+#[test]
+fn fuse720_retained_command_token_cannot_target_another_document() {
+    // Exercise all three wrong-target paths independently: an unsuccessful
+    // abandon must not consume an unrelated retained checkpoint either.
+    for action in ["restore", "discard", "abandon"] {
+        let mut left = block();
+        let mut right = block();
+        left.doc.set_parameter("d3", 25.0).unwrap();
+        right.doc.set_parameter("d3", 30.0).unwrap();
+        left.doc.mark_saved();
+        right.doc.mark_saved();
+        let left_token = left.doc.begin_command().unwrap();
+        let right_token = right.doc.begin_command().unwrap();
+        left.doc.set_parameter("d3", 40.0).unwrap();
+        right.doc.set_parameter("d3", 45.0).unwrap();
+        let revision = right.doc.revision();
+        let depth = right.doc.undo_depth();
+        let recomputes = right.doc.recomputes;
+        let result = match action {
+            "restore" => right.doc.restore_command(&left_token),
+            "discard" => right.doc.discard_command(&left_token),
+            "abandon" => right.doc.abandon_command(&left_token),
+            _ => unreachable!(),
+        };
+        assert!(result.is_err(), "wrong-document {action} was accepted");
+        assert_ne!(left_token, right_token);
+        assert_eq!(right.doc.revision(), revision);
+        assert_eq!(right.doc.undo_depth(), depth);
+        assert_eq!(right.doc.recomputes, recomputes);
+        assert!(right.doc.is_modified());
+        assert_eq!(right.history(right.body), "prism(F2:0..45)");
+        right.doc.restore_command(&right_token).unwrap();
+        right.doc.discard_command(&right_token).unwrap();
+        assert_eq!(right.history(right.body), "prism(F2:0..30)");
+        assert!(!right.doc.is_modified());
+        left.doc.restore_command(&left_token).unwrap();
+        left.doc.discard_command(&left_token).unwrap();
+        assert_eq!(left.history(left.body), "prism(F2:0..25)");
+    }
+}
+
+#[test]
+fn fuse720_value_checkpoint_cannot_transplant_another_document() {
+    let mut left = block();
+    let mut right = block();
+    left.doc.set_parameter("d3", 25.0).unwrap();
+    right.doc.set_parameter("d3", 35.0).unwrap();
+    right.doc.set_parameter("d3", 45.0).unwrap();
+    right.doc.undo().unwrap();
+    right.doc.mark_saved();
+    let legal = right.doc.command_start();
+    let foreign = left.doc.command_start();
+    let revision = right.doc.revision();
+    let depth = right.doc.undo_depth();
+    let redo = right.doc.redo_label().map(str::to_owned);
+    let recomputes = right.doc.recomputes;
+    assert!(right.doc.back_to_start(foreign).is_err());
+    assert_eq!(right.doc.revision(), revision);
+    assert_eq!(right.doc.undo_depth(), depth);
+    assert_eq!(right.doc.redo_label(), redo.as_deref());
+    assert_eq!(right.doc.recomputes, recomputes);
+    assert!(!right.doc.is_modified());
+    assert_eq!(right.history(right.body), "prism(F2:0..35)");
+    right.doc.set_parameter("d3", 60.0).unwrap();
+    right.doc.back_to_start(legal).unwrap();
+    assert_eq!(right.history(right.body), "prism(F2:0..35)");
+    assert_eq!(right.doc.redo_label(), redo.as_deref());
+    assert!(!right.doc.is_modified());
+}
+
+#[test]
+fn fuse720_checkpoint_ownership_is_not_shared_with_a_fork() {
+    let mut original = block();
+    let original_start = original.doc.command_start();
+    let original_token = original.doc.begin_command().unwrap();
+    let mut fork = original.doc.fork().unwrap();
+    let fork_token = fork.begin_command().unwrap();
+    let fork_start = fork.command_start();
+    fork.set_parameter("d3", 70.0).unwrap();
+    let fork_revision = fork.revision();
+    assert!(fork.back_to_start(original_start).is_err());
+    assert!(fork.restore_command(&original_token).is_err());
+    assert!(original.doc.back_to_start(fork_start).is_err());
+    assert_eq!(fork.revision(), fork_revision);
+    assert_ne!(original_token, fork_token);
+    let distance = fork.parameters().find("d3").unwrap();
+    assert_eq!(fork.parameters().get(distance).unwrap().value(), 70.0);
+    fork.restore_command(&fork_token).unwrap();
+    fork.discard_command(&fork_token).unwrap();
+    assert_eq!(fork.parameters().get(distance).unwrap().value(), 20.0);
+    original.doc.restore_command(&original_token).unwrap();
+    original.doc.discard_command(&original_token).unwrap();
+    assert_eq!(original.history(original.body), "prism(F2:0..20)");
+}

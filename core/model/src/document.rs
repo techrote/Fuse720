@@ -197,6 +197,7 @@ pub use selectable::Unselectable;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -2783,6 +2784,9 @@ pub struct Step {
 /// than being copied into the checkpoint.
 struct CommandCheckpoint {
     token: String,
+    // A value checkpoint is owned by the actual runtime Document, not a
+    // matching definition, revision or cache-sharing fork.
+    owner: Arc<()>,
     pub state: DocState,
     pub revision: u64,
     saved_revision: Option<u64>,
@@ -2835,7 +2839,9 @@ pub struct Document<K: Kernel> {
     /// rolled it back (mitcad#6671), taken again when it comes back.
     pub(crate) marker_side: Option<timeline_entries::MarkerSide>,
     command_checkpoint: Option<CommandCheckpoint>,
-    next_command_token: u64,
+    // Unlike save observations, this identity never changes during the
+    // document's lifetime and is not inherited by its forks.
+    checkpoint_owner: Arc<()>,
     pub cache: Cache<K::Shape>,
     pub result: Recomputed<K::Shape>,
     /// Recomputes so far, so callers can tell whether a command recomputed;
@@ -3100,7 +3106,7 @@ impl<K: Kernel> Document<K> {
             undo_merged: None,
             marker_side: None,
             command_checkpoint: None,
-            next_command_token: 1,
+            checkpoint_owner: Arc::new(()),
             cache,
             result: Recomputed::default(),
             recomputes: 0,
@@ -3827,7 +3833,7 @@ impl<K: Kernel> Document<K> {
             undo_merged: None,
             marker_side: self.marker_side.clone(),
             command_checkpoint: None,
-            next_command_token: 1,
+            checkpoint_owner: Arc::new(()),
             cache: self.cache.fork(),
             result: self.result.fork(),
             recomputes: self.recomputes,
@@ -7300,11 +7306,14 @@ impl<K: Kernel> Document<K> {
         if self.command_checkpoint.is_some() {
             return Err(invalid("a command checkpoint is already active"));
         }
-        let token = format!("command:{}", self.next_command_token);
-        self.next_command_token = self
-            .next_command_token
-            .checked_add(1)
-            .ok_or_else(|| invalid("command checkpoint tokens are exhausted"))?;
+        // The asynchronous frontend transports the token separately from
+        // the document. A per-document counter aliases simultaneous commands
+        // in independent documents (and fresh forks).
+        static NEXT_COMMAND_TOKEN: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT_COMMAND_TOKEN
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| invalid("command checkpoint tokens are exhausted"))?;
+        let token = format!("command:{number}");
         self.command_checkpoint = Some(self.checkpoint(token.clone()));
         Ok(token)
     }
@@ -7312,6 +7321,7 @@ impl<K: Kernel> Document<K> {
     fn checkpoint(&self, token: String) -> CommandCheckpoint {
         CommandCheckpoint {
             token,
+            owner: self.checkpoint_owner.clone(),
             state: self.state.clone(),
             revision: self.revision,
             saved_revision: self.saved_revision,
@@ -7461,6 +7471,14 @@ impl<K: Kernel> Document<K> {
     /// without it (its results are in the cache).
     pub fn back_to_start(&mut self, start: CommandStart) -> Result<(), ModelError> {
         let CommandStart(start) = start;
+        // Refuse before compute, history changes or library-file rollback.
+        // A fork may share geometry and saved observations but not ownership
+        // of another instance's command.
+        if !Arc::ptr_eq(&self.checkpoint_owner, &start.owner) {
+            return Err(invalid(
+                "the command checkpoint belongs to another document",
+            ));
+        }
         let result = match self.results_to_go_back(&start.state) {
             Err(ModelError::Cancelled) => {
                 let monitor = self.monitor.take();
