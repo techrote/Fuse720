@@ -676,14 +676,13 @@ fn rejected_commands_change_nothing() {
         assert!(error.contains(expected), "'{expected}' not in '{error}'");
     }
     // An empty name (a name in use is allowed, mitcad#1107).
-    assert!(
-        b.doc
-            .add_feature(
-                &extrude(sketch, &[&region], 1.0, "new_body", &[]),
-                Some(" ")
-            )
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .add_feature(
+            &extrude(sketch, &[&region], 1.0, "new_body", &[]),
+            Some(" ")
+        )
+        .is_err());
     let error = b
         .doc
         .add_rectangle(sketch, [0.0, 0.0], &num(0.0), &num(5.0))
@@ -696,11 +695,10 @@ fn rejected_commands_change_nothing() {
         "{error}"
     );
     assert!(!error.contains("length must"), "{error}");
-    assert!(
-        b.doc
-            .add_circle(sketch, [f64::NAN, 0.0], &num(5.0))
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .add_circle(sketch, [f64::NAN, 0.0], &num(5.0))
+        .is_err());
     assert!(b.doc.add_circle(b.extrude, [0.0, 0.0], &num(5.0)).is_err());
     assert!(b.doc.set_parameter("nope", 1.0).is_err());
     assert!(b.doc.set_parameter("d1", f64::INFINITY).is_err());
@@ -755,12 +753,11 @@ fn expressions_drive_features_and_recompute_only_on_value_changes() {
     // The same value in another form changes the definition, not the
     // geometry: nothing recomputes.
     let recomputes = b.doc.recompute_count();
-    assert!(
-        b.doc
-            .set_parameter_expression("d3", "(d1 / 3 + 5 mm)", None)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(b
+        .doc
+        .set_parameter_expression("d3", "(d1 / 3 + 5 mm)", None)
+        .unwrap()
+        .is_empty());
     assert_eq!(b.doc.recompute_count(), recomputes);
     assert_eq!(b.doc.undo_label(), Some("Change d3"));
     // Renames rewrite references; features follow by id.
@@ -788,20 +785,18 @@ fn expressions_drive_features_and_recompute_only_on_value_changes() {
             .to_string(),
         "circular reference: wall -> rim -> wall"
     );
-    assert!(
-        b.doc
-            .set_parameter_expression("width", "30 deg", None)
-            .unwrap_err()
-            .to_string()
-            .contains("expected length, found angle"),
-    );
-    assert!(
-        b.doc
-            .set_parameter_expression("width", "60", Some(crate::expr::Unit::DEG))
-            .unwrap_err()
-            .to_string()
-            .contains("Sketch1 uses it as a length")
-    );
+    assert!(b
+        .doc
+        .set_parameter_expression("width", "30 deg", None)
+        .unwrap_err()
+        .to_string()
+        .contains("expected length, found angle"),);
+    assert!(b
+        .doc
+        .set_parameter_expression("width", "60", Some(crate::expr::Unit::DEG))
+        .unwrap_err()
+        .to_string()
+        .contains("Sketch1 uses it as a length"));
     // An angle parameter has degrees; a unitless one has no unit.
     b.doc
         .add_parameter_expression("tilt", "PI / 4 * 1 rad", None, "")
@@ -1186,12 +1181,11 @@ fn fuse720_abandoned_history_keeps_pending_deleted_parameter_ownership() {
                 "checkpoint" => {
                     let token = b.doc.begin_command().unwrap();
                     assert!(b.doc.try_undo().unwrap().is_some());
-                    assert!(
-                        b.doc
-                            .parameters()
-                            .owner(b.doc.parameters().find("d3").unwrap())
-                            .is_some()
-                    );
+                    assert!(b
+                        .doc
+                        .parameters()
+                        .owner(b.doc.parameters().find("d3").unwrap())
+                        .is_some());
                     b.doc.restore_command(&token).unwrap();
                     b.doc.discard_command(&token).unwrap();
                 }
@@ -1436,11 +1430,10 @@ fn several_features_are_suppressed_in_one_step() {
     assert_eq!(b.doc.undo_label(), Some("Unsuppress 2 features"));
     b.doc.set_suppressed_many(&[cut], true).unwrap();
     assert_eq!(b.doc.undo_label(), Some("Suppress Extrude2"));
-    assert!(
-        b.doc
-            .set_suppressed_many(&[fillet, FeatureUid(99)], true)
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .set_suppressed_many(&[fillet, FeatureUid(99)], true)
+        .is_err());
     assert_eq!(b.status(fillet), FeatureStatus::Ok);
 }
 
@@ -1455,8 +1448,8 @@ fn several_features_are_suppressed_in_one_step() {
 fn a_recompute_stops_where_a_feature_that_must_build_fails() {
     use std::sync::Arc;
 
-    use crate::RecomputeMonitor;
     use crate::monitor::MUST_BUILD_FAILED;
+    use crate::RecomputeMonitor;
 
     let mut b = block();
     let corner1 = corner(b.extrude, 1, 1);
@@ -1513,8 +1506,8 @@ fn a_recompute_stops_where_an_evaluation_runs_past_its_time() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crate::RecomputeMonitor;
     use crate::monitor::EVALUATION_TOO_LONG;
+    use crate::RecomputeMonitor;
 
     let mut b = block();
     let corner1 = corner(b.extrude, 1, 1);
@@ -1723,4 +1716,132 @@ fn fuse720_rollback_keeps_saved_feature_and_parameter_ids_after_reopen() {
         new_parameter.raw() > old_parameter.raw(),
         "reused a published parameter identity"
     );
+}
+
+#[test]
+fn fuse720_saved_observation_rollback_keeps_real_intermediate_save() {
+    use crate::file::FileFormat;
+    // Cover the detached ordinary command start and the retained frontend
+    // checkpoint separately: neither can undo an already completed file save.
+    for frontend in [false, true] {
+        let mut b = block();
+        let root = crate::testing::unique_temp_dir("fuse720-save-observation-intermediate");
+        let path = root.join("design.mitcad");
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        let start_revision = b.doc.revision();
+        let start_depth = b.doc.undo_depth();
+        let start = (!frontend).then(|| b.doc.command_start());
+        let token = frontend.then(|| b.doc.begin_command().unwrap());
+
+        b.doc.set_parameter("d3", 35.0).unwrap();
+        let published_revision = b.doc.revision();
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        assert!(!b.doc.is_modified());
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            35.0
+        );
+
+        if let Some(token) = token.as_deref() {
+            b.doc.restore_command(token).unwrap();
+        } else {
+            b.doc.back_to_start(start.unwrap()).unwrap();
+        }
+        assert_eq!(b.doc.revision(), start_revision);
+        assert_eq!(b.doc.undo_depth(), start_depth);
+        assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        assert_ne!(b.doc.revision(), published_revision);
+        let dirty = b.doc.is_modified();
+        // Restoring the command does not change the already-written file.
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            35.0
+        );
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        assert!(!b.doc.is_modified());
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            20.0
+        );
+        if let Some(token) = token.as_deref() {
+            b.doc.set_parameter("d3", 40.0).unwrap();
+            b.doc.restore_command(token).unwrap();
+            assert!(
+                !b.doc.is_modified(),
+                "repeated restore of the newly saved state must be clean"
+            );
+            b.doc.discard_command(token).unwrap();
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(root);
+        println!("frontend={frontend}; earlier state dirty after intermediate save: {dirty}");
+        assert!(dirty, "restored clean status even though disk is newer");
+    }
+}
+
+#[test]
+fn fuse720_saved_observation_rollback_recognizes_checkpoint_saved_later() {
+    use crate::file::FileFormat;
+    for frontend in [false, true] {
+        let mut b = block();
+        assert!(b.doc.is_modified());
+        let root = crate::testing::unique_temp_dir("fuse720-save-observation-checkpoint");
+        let path = root.join("design.mitcad");
+        let start = (!frontend).then(|| b.doc.command_start());
+        let token = frontend.then(|| b.doc.begin_command().unwrap());
+        let revision = b.doc.revision();
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        b.doc.set_parameter("d3", 45.0).unwrap();
+        if let Some(token) = token.as_deref() {
+            b.doc.restore_command(token).unwrap();
+            b.doc.discard_command(token).unwrap();
+        } else {
+            b.doc.back_to_start(start.unwrap()).unwrap();
+        }
+        assert_eq!(b.doc.revision(), revision);
+        assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            20.0
+        );
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(root);
+        assert!(
+            !b.doc.is_modified(),
+            "checkpoint was actually saved after it was taken"
+        );
+
+        // No explicit save during an ordinary command: retain the original
+        // saved status, both clean and dirty, as before.
+        for initially_clean in [false, true] {
+            let mut control = block();
+            if initially_clean {
+                control.doc.mark_saved();
+            }
+            let start = control.doc.command_start();
+            control.doc.set_parameter("d3", 45.0).unwrap();
+            control.doc.back_to_start(start).unwrap();
+            assert_eq!(control.doc.is_modified(), !initially_clean);
+        }
+    }
 }

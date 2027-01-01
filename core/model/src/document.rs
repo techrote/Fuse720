@@ -2786,6 +2786,9 @@ struct CommandCheckpoint {
     pub state: DocState,
     pub revision: u64,
     saved_revision: Option<u64>,
+    // Identity of the saved-state observation as of this checkpoint. A
+    // completed save after it cannot be undone by restoring application state.
+    save_observation: Arc<()>,
     pub undo: Vec<Step>,
     redo: Vec<Step>,
     undo_merged: Option<(usize, String)>,
@@ -2811,6 +2814,10 @@ pub struct Document<K: Kernel> {
     /// The revision last marked saved; None while the document matches no
     /// saved file.
     saved_revision: Option<u64>,
+    /// Runtime identity renewed whenever the document is explicitly marked
+    /// saved. Checkpoints retain the old identity, without an overflow-prone
+    /// counter or a persistent format change.
+    save_observation: Arc<()>,
     /// The revision opening the design left it at when its linked designs'
     /// names replaced some of a file that recorded none (mitcad#7823,
     /// [`Document::mark_opened`]); None once saved.
@@ -3085,6 +3092,7 @@ impl<K: Kernel> Document<K> {
             revision: 0,
             next_revision: 1,
             saved_revision: None,
+            save_observation: Arc::new(()),
             opened_renamed: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3811,6 +3819,7 @@ impl<K: Kernel> Document<K> {
             revision: self.revision,
             next_revision: self.next_revision,
             saved_revision: self.saved_revision,
+            save_observation: self.save_observation.clone(),
             opened_renamed: self.opened_renamed,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -7306,6 +7315,7 @@ impl<K: Kernel> Document<K> {
             state: self.state.clone(),
             revision: self.revision,
             saved_revision: self.saved_revision,
+            save_observation: self.save_observation.clone(),
             undo: self.undo.clone(),
             redo: self.redo.clone(),
             undo_merged: self.undo_merged.clone(),
@@ -7333,7 +7343,13 @@ impl<K: Kernel> Document<K> {
             .expect("retained checkpoint");
         let before = std::mem::replace(&mut self.state, state);
         self.revision = checkpoint.revision;
-        self.saved_revision = checkpoint.saved_revision;
+        // A save performed while this command was open survives its restore:
+        // the old geometry is now dirty if the saved file has a newer state.
+        // With no such save, the checkpoint's original saved-state semantics
+        // still apply, including nonpersistent pose updates and invalidation.
+        if Arc::ptr_eq(&self.save_observation, &checkpoint.save_observation) {
+            self.saved_revision = checkpoint.saved_revision;
+        }
         self.undo = checkpoint.undo.clone();
         self.redo = checkpoint.redo.clone();
         self.undo_merged = checkpoint.undo_merged.clone();
@@ -7463,7 +7479,9 @@ impl<K: Kernel> Document<K> {
         }
         let before = std::mem::replace(&mut self.state, start.state);
         self.revision = start.revision;
-        self.saved_revision = start.saved_revision;
+        if Arc::ptr_eq(&self.save_observation, &start.save_observation) {
+            self.saved_revision = start.saved_revision;
+        }
         self.undo = start.undo;
         self.redo = start.redo;
         self.undo_merged = start.undo_merged;
@@ -7754,6 +7772,7 @@ impl<K: Kernel> Document<K> {
     /// Marks the definition state as the one in the design file, after
     /// saving or opening it; no undo step.
     pub fn mark_saved(&mut self) {
+        self.save_observation = Arc::new(());
         self.saved_revision = Some(self.revision);
         self.opened_renamed = None;
         self.note_saved_numbers(&self.state);
