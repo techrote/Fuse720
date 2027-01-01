@@ -123,6 +123,19 @@ impl Div for Dual {
     type Output = Dual;
     fn div(self, o: Dual) -> Dual {
         let inv = 1.0 / o.v;
+        // A nonzero finite denominator can have an unrepresentable or
+        // subnormal reciprocal even when the quotient is perfectly finite.
+        // Keep the ordinary reciprocal path for normal reciprocals, but use
+        // direct division for these edge cases, including each seed. This
+        // also preserves zero/cancelling seed directions instead of 0*inf.
+        if o.v.is_finite() && o.v != 0.0 && !inv.is_normal() {
+            let q = self.v / o.v;
+            let mut d = [0.0; LANES];
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = (self.d[i] - q * o.d[i]) / o.v;
+            }
+            return Dual { v: q, d };
+        }
         let q = self.v * inv;
         let mut d = [0.0; LANES];
         for (i, x) in d.iter_mut().enumerate() {
@@ -392,6 +405,36 @@ pub(crate) fn wrap_angle(a: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_quotient_preserves_finite_value_and_seed() {
+        for den in [1e-310, -1e-310, 1e-300, 1.5e308, -1.5e308] {
+            let mut a = Dual::var(den, None);
+            let mut b = Dual::var(den, None);
+            a.d[0] = den;
+            a.d[1] = den;
+            b.d[1] = den;
+            let q = a / b;
+            assert!((q.v - 1.0).abs() < 1e-14, "den={den:e}, q={q:?}");
+            assert!((q.d[0] - 1.0).abs() < 1e-14, "den={den:e}, q={q:?}");
+            if (1.0 / den).is_normal() {
+                // The established ordinary arithmetic path is bit-identical,
+                // including its final rounding of a cancelling derivative.
+                let inv = 1.0 / den;
+                let reference = den * inv;
+                assert_eq!(q.v.to_bits(), reference.to_bits());
+                assert_eq!(q.d[1].to_bits(), ((den - reference * den) * inv).to_bits());
+            } else {
+                assert_eq!(q.d[1], 0.0);
+            }
+            assert!(q.d[2..].iter().all(|d| *d == 0.0));
+            // A mathematically unrepresentable derivative remains infinite,
+            // without contaminating the other zero seed directions.
+            let q = Dual::var(den, Some(0)) / Dual::cst(den);
+            assert_eq!(q.d[0], 1.0 / den);
+            assert!(q.d[1..].iter().all(|d| *d == 0.0));
+        }
+    }
 
     #[test]
     fn wide_scale_vector_norm_values_and_gradients() {

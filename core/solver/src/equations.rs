@@ -2098,6 +2098,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wide_quotient_direction_residual_and_jacobian() {
+        let kind = EqKind::DirPerp {
+            a1: [0, 1], a2: [2, 3], b1: [4, 5], b2: [6, 7],
+        };
+        for scale in [1e-310, 1e-250, 1.0, 1e250] {
+            let x = [0.0, 0.0, 3.0*scale, 4.0*scale, 0.0, 0.0, 4.0*scale, -3.0*scale];
+            let mut xd = x.map(Dual::cst);
+            xd[7].d[0] = scale;
+            // A radial perturbation of B must leave the direction unchanged.
+            xd[6].d[1] = 4.0*scale;
+            xd[7].d[1] = -3.0*scale;
+            let r = kind.residual(&xd, 0.0, 1.0);
+            let f = kind.residual(&x, 0.0, 1.0);
+            assert!(f.abs() < 1e-10 && (r.v-f).abs() < 1e-10, "scale={scale:e}, r={r:?}");
+            assert!((r.d[0] - 0.16).abs() < 1e-10, "scale={scale:e}, r={r:?}");
+            assert!(r.d[1].abs() < 1e-10 && r.d[2..].iter().all(|d| *d == 0.0));
+        }
+    }
+
     /// A mirrored direction has one root (mitcad#3491): the end on the
     /// mirrored side is a solution, the opposite end is not.
     #[test]
