@@ -154,12 +154,18 @@ impl Scalar for Dual {
         self.chain(self.v.cos(), -self.v.sin())
     }
     fn atan2(self, x: Self) -> Self {
-        let r2 = self.v * self.v + x.v * x.v;
         let v = self.v.atan2(x.v);
         let mut d = [0.0; LANES];
-        if r2 > 0.0 {
+        let scale = self.v.abs().max(x.v.abs());
+        if scale > 0.0 {
+            // Normalize before squaring: raw x² + y² can overflow or
+            // underflow for representable coordinates, falsely zeroing
+            // an otherwise finite angle derivative.
+            let sx = x.v / scale;
+            let sy = self.v / scale;
+            let r2 = sx * sx + sy * sy;
             for (i, o) in d.iter_mut().enumerate() {
-                *o = (x.v * self.d[i] - self.v * x.d[i]) / r2;
+                *o = ((sx * self.d[i] - sy * x.d[i]) / r2) / scale;
             }
         }
         Dual { v, d }
@@ -345,4 +351,46 @@ pub(crate) fn wrap_angle(a: f64) -> f64 {
         r -= tau;
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atan2_derivatives_preserve_scale_and_quadrant() {
+        for scale in [1e-250, 1e-160, 1.0, 1e160, 1e250] {
+            for (x, y) in [(3.0_f64, 4.0_f64), (-3.0, 4.0), (3.0, -4.0), (-3.0, -4.0)] {
+                let a = Dual::var(y * scale, Some(0)).atan2(Dual::var(x * scale, Some(1)));
+                assert!((a.v - y.atan2(x)).abs() < 1e-14);
+                assert!((a.d[0] * scale - x / 25.0).abs() < 1e-14, "y derivative: scale={scale:e}, a={a:?}");
+                assert!((a.d[1] * scale + y / 25.0).abs() < 1e-14, "x derivative: scale={scale:e}, a={a:?}");
+                assert!(a.d[2..].iter().all(|d| *d == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn atan2_axis_and_origin_derivative_conventions() {
+        for scale in [1e-250, 1e250] {
+            let a = Dual::var(scale, Some(0)).atan2(Dual::var(0.0, Some(1)));
+            assert_eq!(a.d[0], 0.0);
+            assert!((a.d[1] * scale + 1.0).abs() < 1e-14);
+        }
+        let a = Dual::var(0.0, Some(0)).atan2(Dual::var(0.0, Some(1)));
+        assert_eq!(a.d, [0.0; LANES]);
+    }
+
+    #[test]
+    fn atan2_common_scale_direction_has_zero_derivative() {
+        for scale in [1e-250, 1e250] {
+            let mut y = Dual::var(4.0 * scale, None);
+            let mut x = Dual::var(3.0 * scale, None);
+            y.d[0] = 4.0;
+            x.d[0] = 3.0;
+            let a = y.atan2(x);
+            assert!(a.d[0].is_finite());
+            assert!((a.d[0] * scale).abs() < 1e-14);
+        }
+    }
 }
