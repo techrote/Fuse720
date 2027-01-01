@@ -599,6 +599,31 @@ const LINE_RANK: f64 = 1e-8;
 /// `u` has no part in the others (a least-squares solution of least
 /// length).
 fn solve3(m: [[f64; 3]; 3], rhs: [f64; 3]) -> [f64; 3] {
+    let matrix_scale = m.iter().flatten().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    // Jacobi's stopping test squares the entries and multiplies them by
+    // 1e-32. For exceptional finite scales those intermediate squares lose
+    // their meaning even though the normalized PSD problem has the same
+    // rank. Keep the ordinary arithmetic sequence for normal CAD values.
+    let exceptional = matrix_scale > 1e140 || (matrix_scale > 0.0 && matrix_scale < 1e-140);
+    let scales = if exceptional
+        && m.iter().flatten().all(|v| v.is_finite())
+        && rhs.iter().all(|v| v.is_finite())
+    {
+        let rhs_scale = rhs.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+        if rhs_scale == 0.0 {
+            return [0.0; 3];
+        }
+        Some((matrix_scale, rhs_scale))
+    } else {
+        None
+    };
+    // Separate matrix and RHS scaling so a large component in a discarded
+    // eigen-direction cannot poison an otherwise representable solution.
+    let (m, rhs) = if let Some((a, b)) = scales {
+        (m.map(|row| row.map(|v| v / a)), rhs.map(|v| v / b))
+    } else {
+        (m, rhs)
+    };
     let (values, vectors) = eigen3(m);
     let largest = values.iter().fold(0.0, |a: f64, &b| a.max(b));
     let mut u = [0.0; 3];
@@ -610,11 +635,81 @@ fn solve3(m: [[f64; 3]; 3], rhs: [f64; 3]) -> [f64; 3] {
             continue;
         }
         let along = (0..3).map(|i| vectors[i][k] * rhs[i]).sum::<f64>() / value;
+        let along = if let Some((a, b)) = scales {
+            let ratio = b / a;
+            if ratio.is_normal() {
+                along * ratio
+            } else {
+                // The scale ratio alone can overflow or lose a small
+                // subnormal result. Apply the projection first, including
+                // the exactly zero direction, before dividing by the scale.
+                (along * b) / a
+            }
+        } else {
+            along
+        };
         for (i, x) in u.iter_mut().enumerate() {
             *x += along * vectors[i][k];
         }
     }
     u
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_retains_rank_one_at_extreme_matrix_scales() {
+    for scale in [
+        f64::from_bits(1), 1e-250, 1e-170, 1.0, 1e170, 1e250, 0.75 * f64::MAX,
+    ] {
+        let m = [[scale, scale, 0.0], [scale, scale, 0.0], [0.0; 3]];
+        let u = solve3(m, [scale, scale, 0.0]);
+        assert!((u[0] - 0.5).abs() < 1e-13 && (u[1] - 0.5).abs() < 1e-13 && u[2] == 0.0,
+                "scale={scale:e}, rank-one minimum-norm step={u:?}");
+    }
+    // Huge RHS entirely in the null space; an overflowing RHS/matrix
+    // scale ratio must not turn an exactly zero projection into NaN.
+    let s = f64::from_bits(1);
+    let u = solve3([[s,s,0.0],[s,s,0.0],[0.0;3]], [f64::MAX,-f64::MAX,0.0]);
+    assert!(u.iter().all(|v| *v == 0.0), "{u:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_keeps_rotated_rank_two_and_relative_cutoff() {
+    let q1 = [1.0 / 2.0_f64.sqrt(), 1.0 / 2.0_f64.sqrt(), 0.0];
+    let q2 = [1.0 / 6.0_f64.sqrt(), -1.0 / 6.0_f64.sqrt(), 2.0 / 6.0_f64.sqrt()];
+    let q3 = [1.0 / 3.0_f64.sqrt(), -1.0 / 3.0_f64.sqrt(), -1.0 / 3.0_f64.sqrt()];
+    for scale in [1e-250, 1e-170, 1.0, 1e170, 1e250] {
+        let m = std::array::from_fn(|i| std::array::from_fn(|j|
+            scale * (3.0*q1[i]*q1[j] + 0.5*q2[i]*q2[j] + 1e-12*q3[i]*q3[j])));
+        // The tiny third eigenvalue is below the existing LINE_RANK;
+        // its large RHS component must not pull along the forbidden axis.
+        let rhs = std::array::from_fn(|i| scale * (2.0*q1[i] - 0.75*q2[i] + 17.0*q3[i]));
+        let u = solve3(m,rhs);
+        for i in 0..3 {
+            let want = (2.0/3.0)*q1[i] - 1.5*q2[i];
+            assert!((u[i]-want).abs() < 1e-12, "scale={scale:e}, u={u:?}, i={i}, want={want}");
+        }
+        let along_null=(0..3).map(|i|u[i]*q3[i]).sum::<f64>();
+        assert!(along_null.abs() < 1e-12, "scale={scale:e}, along_null={along_null}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_ordinary_arithmetic_and_zero_rank_unchanged() {
+    let m = [[1.0,0.2,0.0],[0.2,0.5,0.1],[0.0,0.1,0.25]];
+    let rhs = [0.25,-1.0,2.0];
+    let (values,vectors) = eigen3(m);
+    let largest=values.iter().copied().fold(0.0_f64,f64::max);
+    let mut ordinary=[0.0;3];
+    for (k,&v) in values.iter().enumerate() {
+        if v <= LINE_RANK*largest { continue; }
+        let along=(0..3).map(|i|vectors[i][k]*rhs[i]).sum::<f64>()/v;
+        for (i,x) in ordinary.iter_mut().enumerate() { *x += along*vectors[i][k]; }
+    }
+    assert_eq!(solve3(m,rhs).map(f64::to_bits),ordinary.map(f64::to_bits));
+    assert_eq!(solve3([[0.0;3];3],rhs),[0.0;3]);
 }
 
 /// [`drag`] toward points or a line ([`Pull`], mitcad#4053).
