@@ -381,10 +381,14 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   buttons->addWidget(m_all);
   buttons->addWidget(m_none);
   layout->addLayout(buttons);
-  connect(m_all, &QPushButton::clicked, this, [this] { emit scopeChanged(selectCutTargets(m_scope, true)); });
-  connect(m_none, &QPushButton::clicked, this, [this] { emit scopeChanged(selectCutTargets(m_scope, false)); });
+  connect(m_all, &QPushButton::clicked, this, [this] {
+    if (m_current && m_scope == m_reportScope) { emit scopeChanged(selectCutTargets(m_scope, true)); }
+  });
+  connect(m_none, &QPushButton::clicked, this, [this] {
+    if (m_current && m_scope == m_reportScope) { emit scopeChanged(selectCutTargets(m_scope, false)); }
+  });
   connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
-    if (m_refreshing || !m_current) { return; }
+    if (m_refreshing || !m_current || m_scope != m_reportScope) { return; }
     const QJsonObject target = item->data(0, kTargetRole).toJsonObject();
     const QString body = item->data(0, kBodyRole).toString();
     const bool checked = item->checkState(0) != Qt::Unchecked;
@@ -407,6 +411,13 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
 
 void CutTargetsPanel::setScope(const QJsonObject& scope) {
   m_scope = scope;
+  // A report's checked moving/component rows describe the scope for which
+  // it was accepted. Never use them to edit a different scope, even in the
+  // interval before the presenter sends an empty/computing preview.
+  if (m_current && m_scope != m_reportScope) {
+    markStale();
+    return;
+  }
   updateScopeReview();
 }
 
@@ -700,7 +711,8 @@ QStringList CutTargetsPanel::places() const {
 
 void CutTargetsPanel::highlight(const QModelIndex& index) {
   Selection items;
-  if (m_current && !m_refreshing && index.isValid()) {
+  const bool current = m_current && m_scope == m_reportScope && !m_refreshing && index.isValid();
+  if (current) {
     const QString occurrence = index.data(kTargetRole).toJsonObject().value(QStringLiteral("occurrence")).toString();
     for (const QJsonValue& value : index.data(kBodiesRole).toJsonArray()) {
       items.append({SelectKind::Body, value.toObject().value(QStringLiteral("body")).toString(), QString(), QString(), occurrence});
@@ -713,8 +725,7 @@ void CutTargetsPanel::highlight(const QModelIndex& index) {
   qDebug().noquote() << QStringLiteral("Cut target highlight: %1 item(s)").arg(items.size());
   setHighlighted(items);
   // Where its reason is about (mitcad#5895: a failed boolean's places).
-  setHoveredPlaces(m_current && !m_refreshing && index.isValid() ? index.data(kPlacesRole).toJsonArray()
-                                                                  : QJsonArray());
+  setHoveredPlaces(current ? index.data(kPlacesRole).toJsonArray() : QJsonArray());
 }
 
 void CutTargetsPanel::clearHover() {
