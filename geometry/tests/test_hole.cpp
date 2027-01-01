@@ -638,6 +638,37 @@ void test_fuse720_counterdrill_shell() {
       CHECK(find_complete_named_circular_rim(cover, expected, {prefix + ".cbore_wall", prefix + ".cdrill"}).empty());
       CHECK(find_complete_named_circular_rim(cover, expected, {names[0], names[0]}).empty());
       CHECK(find_complete_named_circular_rim(cover, expected, {names[0], "missing exact face"}).empty());
+      // Native name-alias and duplicate provenance negatives. The geometry is
+      // deliberately identical: only the actual face-name map is altered.
+      const auto cap_faces = cover.find_faces(names[0]);
+      const auto wall_faces = cover.find_faces(names[1]);
+      CHECK(cap_faces.size() == 1 && wall_faces.size() == 1);
+      if (cap_faces.size() == 1 && wall_faces.size() == 1) {
+        std::vector<Shape::NamedFace> alias_names, duplicate_names;
+        for (int f = 0; f < cover.face_count(); ++f) {
+          auto alias_keys = cover.face_names(f);
+          auto duplicate_keys = alias_keys;
+          if (f == cap_faces.front()) alias_keys.push_back("ambiguous additional cap name");
+          if (f == wall_faces.front()) duplicate_keys = {names[0]};
+          alias_names.push_back({cover.face(f), std::move(alias_keys)});
+          duplicate_names.push_back({cover.face(f), std::move(duplicate_keys)});
+        }
+        const Shape aliased(cover.occt(), alias_names);
+        const Shape duplicated(cover.occt(), duplicate_names);
+        CHECK(find_complete_named_circular_rim(aliased, expected, names).empty());
+        // Duplicate the cap name on another face while retaining the wall's
+        // exact name. This must not succeed by simply taking the first cap.
+        duplicate_names[static_cast<std::size_t>(wall_faces.front())].names = cover.face_names(wall_faces.front());
+        for (int f = 0; f < cover.face_count(); ++f) {
+          if (f != cap_faces.front() && f != wall_faces.front()) {
+            duplicate_names[static_cast<std::size_t>(f)].names = {names[0]};
+            break;
+          }
+        }
+        const Shape duplicate_cap(cover.occt(), duplicate_names);
+        CHECK(find_complete_named_circular_rim(duplicated, expected, names).empty());
+        CHECK(find_complete_named_circular_rim(duplicate_cap, expected, names).empty());
+      }
       CHECK(find_complete_named_circular_rim(base, expected, names).empty());
       CHECK(!is_complete_circular_rim(cover, inner, expected, names));
       CHECK(!is_complete_circular_rim(cover, inner, expected, {prefix + ".cbore_wall", prefix + ".cdrill"}));
