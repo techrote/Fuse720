@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT
+# Ordinary timeline edit of first lid counterdrill on the synthetic shared enclosure.
+# Generate input with tools/cli/tests/fuse720_shared_enclosure.json.
+# Run separately under A and B, with independent writable copies of the design.
+wait-idle
+capture-undo-depth start
+capture-model-number baseBefore '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidBefore '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseBefore} 61037.905407809565 1e-8 0.001
+expect-near ${lidBefore} 42230.24167991836 1e-8 0.001
+mark
+dblclick-logged '^Timeline LidCounterdrill1 at '
+wait-log '^Editing F11 with Hole$' 30
+wait-idle 30
+expect-choice-text type '^Counterdrill$'
+expect-input-text cd_depth '^0[.]4 mm$'
+expect-input-text cd_diameter '^7 mm$'
+expect-input-text diameter '^3[.]6 mm$'
+mark
+qt-type-now input_cd_depth '0.6 mm'
+wait-log '^Hole Counterdrill Depth: 0[.]6 mm = ' 30
+wait-log '^Preview Hole removes: F10[.]b0 88[.]101 at ' 30
+wait-idle 30
+expect-input-text cd_depth '^0[.]6 mm$'
+key Escape
+wait-idle 30
+expect-undo-depth ${start} 0
+capture-model-number baseCancel '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidCancel '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseCancel} ${baseBefore} 1e-8 0.001
+expect-near ${lidCancel} ${lidBefore} 1e-8 0.001
+mark
+dblclick-logged '^Timeline LidCounterdrill1 at '
+wait-log '^Editing F11 with Hole$' 30
+wait-idle 30
+expect-input-text cd_depth '^0[.]4 mm$'
+mark
+qt-type-now input_cd_depth '0.6 mm'
+wait-log '^Hole Counterdrill Depth: 0[.]6 mm = ' 30
+wait-log '^Preview Hole removes: F10[.]b0 88[.]101 at ' 30
+wait-idle 30
+button '^OK$'
+wait-log '^Edited F11' 45
+wait-idle 30
+expect-undo-depth ${start} 1
+capture-model-number baseChanged '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidChanged '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseChanged} ${baseBefore} 1e-8 0.001
+# Extra cylindrical seat of 0.2mm replaces shank, cone angle unchanged.
+expect-near ${lidChanged} 42224.58052995659 1e-8 0.001
+expect-model-text '{"query":"properties"}' 'bodies.0.uid' '^F2[.]b0$'
+expect-model-text '{"query":"properties"}' 'bodies.1.uid' '^F10[.]b0$'
+command edit.undo
+wait-idle
+expect-undo-depth ${start} 0
+capture-model-number lidUndo '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${lidUndo} ${lidBefore} 1e-8 0.001
+command edit.redo
+wait-idle
+expect-undo-depth ${start} 1
+capture-model-number lidRedo '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${lidRedo} ${lidChanged} 1e-8 0.001
+command file.save
+wait-log '^Saved ' 30

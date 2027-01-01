@@ -1,0 +1,313 @@
+[
+  {
+    "comment": "Independent reopen after ordinary A/B timeline Hole edit: exactly one counterdrill straight seat 0.4 to 0.6mm. The existing section and volume oracle remains unchanged elsewhere."
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F1"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F2"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F3"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F4"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F5"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F6"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F7"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F8"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F9"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F10"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F11"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F12"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F13"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F14"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F15"
+    }
+  },
+  {
+    "expect": {
+      "bodies": 2,
+      "volume": 61037.905407809565,
+      "body": "F2.b0",
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42224.58052995659,
+      "body": "F10.b0",
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "query": {
+        "query": "interference"
+      }
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Width",
+      "value": 112
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Length",
+      "value": 76
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d1",
+      "value": 112
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d23",
+      "value": 112
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d2",
+      "value": 76
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d24",
+      "value": 76
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F2.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            1
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 8512
+      },
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F2.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            8
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 2752
+      },
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F2.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            12
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 2717.7880560024073
+      },
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F10.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            16.5
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 8471.284959209477
+      },
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F10.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            19.8
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 8420.072581091294
+      },
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "bodies": [
+          "F10.b0"
+        ],
+        "query": "section",
+        "plane": {
+          "origin": [
+            0,
+            0,
+            20.8
+          ],
+          "normal": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 8358.0619599741
+      },
+      "tolerance": 1e-05
+    }
+  }
+]
