@@ -7470,6 +7470,7 @@ impl<K: Kernel> Document<K> {
         self.freed_params = start.freed_params;
         self.pose_history.go_back_to(start.pose_history);
         self.marker_side = start.marker_side;
+        self.keep_saved_numbers();
         self.clear_preview();
         self.take_results_gone_back(result, &before);
         Ok(())

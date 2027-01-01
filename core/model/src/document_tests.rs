@@ -1672,3 +1672,55 @@ fn fuse720_full_rebuild_failure_retires_old_successful_preview() {
         FeatureStatus::Ok
     );
 }
+
+#[test]
+fn fuse720_rollback_keeps_saved_feature_and_parameter_ids_after_reopen() {
+    use crate::file::FileFormat;
+    let mut b = block();
+    let root = crate::testing::unique_temp_dir("fuse720-rollback-saved-ids");
+    let intermediate = root.join("intermediate.mitcad");
+    let recovered = root.join("recovered.mitcad");
+    b.doc.set_parameter("d3", 25.0).unwrap();
+    b.doc.set_parameter("d3", 30.0).unwrap();
+    b.doc.undo().unwrap();
+    let start_revision = b.doc.revision();
+    let start_depth = b.doc.undo_depth();
+    let start_redo = b.doc.redo_label().map(str::to_owned);
+    let start = b.doc.command_start();
+    let old_feature = b.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    b.doc.add_parameter("exported", 2.0, "").unwrap();
+    let old_parameter = b.doc.parameters().find("exported").unwrap();
+    b.doc.save_file(&intermediate, FileFormat::Single).unwrap();
+    b.doc.mark_saved();
+    let published = Document::load_design(&intermediate, MockKernel::default()).unwrap();
+    assert!(published.feature(old_feature).is_some());
+    assert_eq!(published.parameters().find("exported"), Some(old_parameter));
+    b.doc.back_to_start(start).unwrap();
+    assert_eq!(b.doc.revision(), start_revision);
+    assert_eq!(b.doc.undo_depth(), start_depth);
+    assert_eq!(b.doc.redo_label(), start_redo.as_deref());
+    assert!(b.doc.is_modified());
+    assert_eq!(b.history(b.body), "prism(F2:0..25)");
+    assert!(b.doc.feature(old_feature).is_none());
+    assert!(b.doc.parameters().find("exported").is_none());
+    b.doc.save_file(&recovered, FileFormat::Single).unwrap();
+    let mut reopened = Document::load_design(&recovered, MockKernel::default()).unwrap();
+    let new_feature = reopened.add_sketch(SketchPlane::Xy).unwrap().uid;
+    reopened.add_parameter("replacement", 3.0, "").unwrap();
+    let new_parameter = reopened.parameters().find("replacement").unwrap();
+    println!(
+        "feature {:?} -> {:?}; parameter {:?} -> {:?}",
+        old_feature, new_feature, old_parameter, new_parameter
+    );
+    let _ = std::fs::remove_file(intermediate);
+    let _ = std::fs::remove_file(recovered);
+    let _ = std::fs::remove_dir(root);
+    assert!(
+        new_feature.0 > old_feature.0,
+        "reused a published feature identity"
+    );
+    assert!(
+        new_parameter.raw() > old_parameter.raw(),
+        "reused a published parameter identity"
+    );
+}
