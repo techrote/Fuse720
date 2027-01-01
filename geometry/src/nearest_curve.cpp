@@ -119,6 +119,15 @@ std::string point_text(const gp_Pnt& p) {
                    {point_place(before), point_place(after)}));
 }
 
+[[noreturn]] void ambiguous(const gp_Pnt& source, const gp_Pnt& first, const gp_Pnt& second) {
+  throw std::invalid_argument(
+      placed_error("normal to the faces, the curves have more than one equally near point: pick the intended face, "
+                   "or move the curves nearer to it",
+                   "the curves' point " + point_text(source) + " has more than one equally near point, at " +
+                       point_text(first) + " and " + point_text(second),
+                   {point_place(source), point_place(first), point_place(second)}));
+}
+
 [[noreturn]] void folds(const gp_Pnt& at) {
   throw std::invalid_argument(
       placed_error("normal to the faces, the curves fold back over themselves: pick curves that run along the faces, "
@@ -247,6 +256,19 @@ public:
     }
     if (best == nullptr) {
       past_the_faces(p);
+    }
+    // A spatially distinct co-nearest foot is a branch choice, not just
+    // another face identity at the same point (e.g. a shared edge/seam).
+    // Choosing whichever face happened to be visited first can flip the
+    // projection after an otherwise unrelated body/face order change.
+    for (const Reached& r : reached) {
+      // Keep the existing support preference (interior over boundary):
+      // near a convex edge, its foot and an interior foot may be within
+      // the tie tolerance while the projection remains continuous.
+      if (r.on == best->on && r.distance <= least + kTie && std::abs(r.distance - best->distance) <= kTie &&
+          r.point.Distance(best->point) > kTogether) {
+        ambiguous(p, best->point, r.point);
+      }
     }
     if (best->on != Reached::On::Inside && !best->seam && !along_normals(p, *best, reached)) {
       past_the_faces(p);
