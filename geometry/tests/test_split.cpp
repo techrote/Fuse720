@@ -7,6 +7,7 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS.hxx>
@@ -228,9 +229,56 @@ void test_split_by_crossing_walls() {
   CHECK(top->find_faces(end_cap("F2", 1)).size() == 4);
 }
 
+void test_fuse720_split_requires_actual_division() {
+  const ShapePtr a = extrude("FA", {rectangle(1, 0, 0, 20, 10)}, 0, 5);
+  const ShapePtr b = extrude("FB", {rectangle(5, 30, 0, 20, 10)}, 0, 5);
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  builder.Add(compound, a->occt());
+  builder.Add(compound, b->occt());
+  std::vector<Shape::NamedFace> names;
+  for (const auto& source : {a, b}) {
+    for (int i = 0; i < source->face_count(); ++i) {
+      names.push_back({source->face(i), source->face_names(i)});
+    }
+  }
+  const Shape body(compound, names);
+  const auto cut = [&](double x) {
+    return split_body("FS", body, Tool::of_plane(gp_Pln(gp_Pnt(x, 0, 0), gp_Dir(1, 0, 0))));
+  };
+  // Plane in the gap or exactly on a preexisting exterior face: no division.
+  CHECK(throws_with([&] { cut(25); }, "does not divide"));
+  CHECK(throws_with([&] { cut(20); }, "does not divide"));
+  const auto pieces = cut(10);
+  CHECK(pieces.size() == 3);
+  if (pieces.size() == 3) {
+    CHECK_NEAR(volume(*pieces[0]), 500.0);
+    CHECK_NEAR(volume(*pieces[1]), 500.0);
+    CHECK_NEAR(volume(*pieces[2]), 1000.0);
+    CHECK(faces_named(*pieces[0], "FS:split") == 1);
+    CHECK(faces_named(*pieces[1], "FS:split") == 1);
+    CHECK(faces_named(*pieces[2], "FS:split") == 0);
+    CHECK(faces_named(*pieces[2], end_cap("FB", 5)) == 1);
+  }
+  const auto both = split_body("FS", body, Tool::of_plane(gp_Pln(gp_Pnt(0, 5, 0), gp_Dir(0, 1, 0))));
+  CHECK(both.size() == 4);
+  double total = 0.0;
+  for (const auto& piece : both) {
+    CHECK_NEAR(volume(*piece), 500.0);
+    CHECK(BRepCheck_Analyzer(piece->occt()).IsValid());
+    CHECK(faces_named(*piece, "FS:split") >= 1 || !piece->find_faces("FS:split").empty());
+    total += volume(*piece);
+  }
+  CHECK_NEAR(total, 2000.0);
+  CHECK_NEAR(volume(body), 2000.0);
+  CHECK(BRepCheck_Analyzer(body.occt()).IsValid());
+}
+
 } // namespace
 
 void split_tests() {
+  guarded("test_fuse720_split_requires_actual_division", test_fuse720_split_requires_actual_division);
   guarded("test_split_body", test_split_body);
   guarded("test_split_faces", test_split_faces);
   guarded("test_extended_tool_reaches_the_bodies_box", test_extended_tool_reaches_the_bodies_box);
