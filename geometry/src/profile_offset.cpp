@@ -7,6 +7,7 @@
 
 #include "mitcad/geometry/profile_offset.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -250,6 +251,57 @@ Region offset_region(const Frame& frame, const Region& region, double distance) 
   Region result;
   result.name = region.name;
   result.loops.push_back(loop_of(area.outer));
+  // Two circular holes grown inwards can be silently discarded by OCCT
+  // as they approach one another, or returned as disconnected arcs after
+  // overlap. Their exact planar union is known, so retain the two source
+  // circles or construct the two exposed arcs instead. Keep the existing
+  // outer-boundary/reach checks above and validate the reconstructed face.
+  if (distance < 0.0 && region.loops.size() == 3 &&
+      region.loops[1].segments.size() == 1 && region.loops[2].segments.size() == 1 &&
+      region.loops[1].segments.front().kind == SegmentKind::Circle &&
+      region.loops[2].segments.front().kind == SegmentKind::Circle) {
+    Segment a = region.loops[1].segments.front();
+    Segment b = region.loops[2].segments.front();
+    a.radius -= distance;
+    b.radius -= distance;
+    const double dx = b.center.X() - a.center.X();
+    const double dy = b.center.Y() - a.center.Y();
+    const double separation = std::hypot(dx, dy);
+    const double gap = separation - a.radius - b.radius;
+    if (std::abs(gap) <= Precision::Confusion()) {
+      throw std::invalid_argument("the inward profile offset makes two round holes touch at a point: "
+                                  "use a smaller or larger offset");
+    }
+    if (gap > 0.0) {
+      result.loops.push_back(Loop{{a}});
+      result.loops.push_back(Loop{{b}});
+    } else {
+      // Both circles grow by the same amount; initially disjoint holes
+      // cannot contain one another. The two outside arcs meet at the
+      // exact intersection points, with no approximation or new names.
+      const double theta = std::atan2(dy, dx);
+      const double alpha = std::acos(std::clamp(
+          (separation * separation + a.radius * a.radius - b.radius * b.radius) /
+              (2.0 * separation * a.radius), -1.0, 1.0));
+      const double beta = std::acos(std::clamp(
+          (separation * separation + b.radius * b.radius - a.radius * a.radius) /
+              (2.0 * separation * b.radius), -1.0, 1.0));
+      a.kind = b.kind = SegmentKind::Arc;
+      a.start_angle = theta + alpha;
+      a.end_angle = theta - alpha + kTwoPi;
+      const double other = theta + kTwoPi / 2.0;
+      b.start_angle = other + beta;
+      b.end_angle = other - beta + kTwoPi;
+      result.loops.push_back(Loop{{a, b}});
+    }
+    // Refuse any invalid profile rather than return geometry that the
+    // next Extrude cannot consume (including an external boundary touch).
+    const ProfileFace checked = make_profile(frame, result, Precision::Confusion());
+    if (checked.pinched) {
+      throw std::invalid_argument(reach_message("profile", std::nullopt));
+    }
+    return result;
+  }
   for (const TopoDS_Wire& hole : area.holes) {
     result.loops.push_back(loop_of(hole));
   }
