@@ -51,7 +51,8 @@ public:
   // The unit chosen and the places shown for it.
   QString unit() const;
   int decimals() const;
-  // The places of each offered unit as the dialog leaves them.
+  // Effective places of every offered unit, including the global trim
+  // minimum. Previewing trim on and off does not erase requested zeros.
   QHash<QString, int> decimalsByUnit() const;
   // Only the units whose places differ from what the dialog opened with.
   QHash<QString, int> changedDecimals() const;
@@ -86,7 +87,8 @@ private:
   QCheckBox* m_angleTrim = nullptr;
   QStringList m_units;
   QHash<QString, int> m_opened; // each unit's places as the dialog opened
-  QHash<QString, int> m_places; // as they are now
+  QHash<QString, int> m_places; // requested places, before any temporary trim clamp
+  int m_anglePlaces = kDefaultDecimals; // requested angle places, before trim clamp
   QString m_shown;              // the unit whose places the box shows
 };
 

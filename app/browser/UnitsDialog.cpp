@@ -8,6 +8,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QtLogging>
@@ -54,8 +55,9 @@ UnitsDialog::UnitsDialog(QWidget* parent, const QStringList& units, const QStrin
   // The angles' places and trailing zeros (mitcad#3618), in degrees.
   m_angleDecimals = new QSpinBox(this);
   m_angleDecimals->setObjectName(QStringLiteral("unitsAngleDecimals"));
+  m_anglePlaces = std::clamp(angleDecimals, 0, kMaxDecimals);
   m_angleDecimals->setRange(angleTrim ? 1 : 0, kMaxDecimals);
-  m_angleDecimals->setValue(std::clamp(angleDecimals, 0, kMaxDecimals));
+  m_angleDecimals->setValue(m_anglePlaces);
   m_angleDecimals->setToolTip(tr("How many decimal places sketch angles show in degrees"));
   auto* angleLabel = new QLabel(tr("Sketch an&gle decimal places:"), this);
   angleLabel->setBuddy(m_angleDecimals);
@@ -96,8 +98,19 @@ UnitsDialog::UnitsDialog(QWidget* parent, const QStringList& units, const QStrin
     }
   });
   connect(m_unit, &QComboBox::currentTextChanged, this, [this](const QString& unit) { showUnit(unit); });
-  connect(m_lengthTrim, &QCheckBox::toggled, this, [this](bool on) { m_decimals->setMinimum(on ? 1 : 0); });
-  connect(m_angleTrim, &QCheckBox::toggled, this, [this](bool on) { m_angleDecimals->setMinimum(on ? 1 : 0); });
+  connect(m_lengthTrim, &QCheckBox::toggled, this, [this](bool on) {
+    // A temporary range clamp is a preview, not an authored precision edit.
+    const QSignalBlocker block(m_decimals);
+    m_decimals->setMinimum(on ? 1 : 0);
+    m_decimals->setValue(m_places.value(m_shown, kDefaultDecimals));
+  });
+  connect(m_angleDecimals, qOverload<int>(&QSpinBox::valueChanged), this,
+          [this](int places) { m_anglePlaces = places; });
+  connect(m_angleTrim, &QCheckBox::toggled, this, [this](bool on) {
+    const QSignalBlocker block(m_angleDecimals);
+    m_angleDecimals->setMinimum(on ? 1 : 0);
+    m_angleDecimals->setValue(m_anglePlaces);
+  });
   const auto onOff = [](bool on) { return on ? QStringLiteral("on") : QStringLiteral("off"); };
   qDebug().noquote() << QStringLiteral("Units dialog: trim lengths %1, sketch angle decimal places %2, trim angles %3")
                             .arg(onOff(m_lengthTrim->isChecked()))
@@ -108,11 +121,9 @@ UnitsDialog::UnitsDialog(QWidget* parent, const QStringList& units, const QStrin
 }
 
 void UnitsDialog::showUnit(const QString& unit) {
-  m_shown = QString(); // not a change of the unit left
+  // Switching units must not turn an effective trim clamp into an edit.
+  const QSignalBlocker block(m_decimals);
   m_decimals->setValue(m_places.value(unit, kDefaultDecimals));
-  // Held to at least one place while trailing zeros are trimmed
-  // (mitcad#3618): what the box shows is what OK sends.
-  m_places.insert(unit, m_decimals->value());
   m_shown = unit;
   qDebug().noquote() << QStringLiteral("Units dialog: sketch length decimal places %1 for %2")
                             .arg(m_decimals->value())
@@ -123,7 +134,17 @@ QString UnitsDialog::unit() const { return m_unit->currentText(); }
 
 int UnitsDialog::decimals() const { return m_decimals->value(); }
 
-QHash<QString, int> UnitsDialog::decimalsByUnit() const { return m_places; }
+QHash<QString, int> UnitsDialog::decimalsByUnit() const {
+  auto effective = m_places;
+  if (lengthTrim()) {
+    // Trim is one option for every unit. Compute its effective value for
+    // all offered units, not only the ones visited during the dialog.
+    for (auto it = effective.begin(); it != effective.end(); ++it) {
+      it.value() = std::max(1, it.value());
+    }
+  }
+  return effective;
+}
 
 QString UnitsDialog::display() const { return m_display->currentData().toString(); }
 
@@ -135,9 +156,10 @@ bool UnitsDialog::angleTrim() const { return m_angleTrim->isChecked(); }
 
 QHash<QString, int> UnitsDialog::changedDecimals() const {
   QHash<QString, int> changed;
+  const auto effective = decimalsByUnit();
   for (const QString& unit : m_units) {
-    if (m_places.value(unit) != m_opened.value(unit)) {
-      changed.insert(unit, m_places.value(unit));
+    if (effective.value(unit) != m_opened.value(unit)) {
+      changed.insert(unit, effective.value(unit));
     }
   }
   return changed;
