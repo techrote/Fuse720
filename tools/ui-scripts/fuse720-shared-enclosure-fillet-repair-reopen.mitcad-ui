@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+# Repair the persistently failed actual F15 (80mm kernel-invalid fillet).
+# Generate the failed disposable input with the paired CLI fixture.
+wait-idle
+capture-undo-depth start
+expect-model-text '{"query":"timeline"}' 'features.7.uid' '^F15$'
+expect-model-text '{"query":"timeline"}' 'features.7.status' '^error$'
+capture-model-number baseFailed '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidBefore '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseFailed} 61072.51639199555 1e-8 0.001
+expect-near ${lidBefore} 42230.24167991836 1e-8 0.001
+mark
+dblclick-logged '^Timeline BaseRimFillet at '
+wait-log '^Editing F15 with Fillet$' 30
+wait-log '^Preview Fillet: failed: fillet failed; the fillet of edge E[{]F2:side.*F3:offset_cap.*wider than face F2:side' 30
+wait-log '^Fillet Edges: 1 of 1 pick[(]s[)] noticed: 1 edge E[{]F2:side.*F3:offset_cap.* of F2[.]b0 [(]error[)]' 30
+wait-idle 30
+expect-input-text sets.0.radius '^80 mm$'
+expect-widget-property commandOk enabled false
+mark
+qt-type-now input_sets.0.radius '2 mm'
+wait-log '^Preview Fillet: ok' 30
+wait-idle 30
+expect-widget-property commandOk enabled true
+mark
+button '^OK$'
+wait-log '^Edited F15' 45
+wait-idle
+expect-undo-depth ${start} 1
+expect-model-text '{"query":"timeline"}' 'features.7.status' '^ok$'
+capture-model-number baseFixed '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidFixed '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseFixed} 60976.374769218884 1e-8 0.001
+expect-near ${lidFixed} ${lidBefore} 1e-8 0.001
+command edit.undo
+wait-idle
+expect-undo-depth ${start} 0
+expect-model-text '{"query":"timeline"}' 'features.7.status' '^error$'
+capture-model-number baseUndo '{"query":"properties"}' 'bodies.0.volume'
+capture-model-number lidUndo '{"query":"properties"}' 'bodies.1.volume'
+expect-near ${baseUndo} ${baseFailed} 1e-8 0.001
+expect-near ${lidUndo} ${lidBefore} 1e-8 0.001
+command edit.redo
+wait-idle
+expect-undo-depth ${start} 1
+expect-model-text '{"query":"timeline"}' 'features.7.status' '^ok$'
+capture-model-number baseRedo '{"query":"properties"}' 'bodies.0.volume'
+expect-near ${baseRedo} ${baseFixed} 1e-8 0.001
+command file.save
+wait-log '^Saved ' 30
