@@ -28,6 +28,8 @@ pub(crate) trait Scalar:
     fn atan2(self, x: Self) -> Self;
     /// Norm of finite coordinates using an externally chosen positive magnitude.
     fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self;
+    /// Unit coordinates without materializing an unrepresentable length.
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N];
     /// Multiplication by a constant.
     fn mulf(self, k: f64) -> Self;
 }
@@ -54,6 +56,11 @@ impl Scalar for f64 {
     fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self {
         let u = components.map(|c| c / scale);
         u.iter().map(|c| c * c).sum::<f64>().sqrt() * scale
+    }
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N] {
+        let u = components.map(|c| c / scale);
+        let n = u.iter().map(|c| c * c).sum::<f64>().sqrt();
+        u.map(|c| c / n)
     }
     fn mulf(self, k: f64) -> Self {
         self * k
@@ -204,6 +211,48 @@ impl Scalar for Dual {
         }
         Dual { v: n * scale, d }
     }
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N] {
+        let u = components.map(|c| c.v / scale);
+        let r2 = u.iter().map(|c| c * c).sum::<f64>();
+        let n = r2.sqrt();
+        let mut out = u.map(|c| Dual::cst(c / n));
+        // In each lane, project the seed onto the plane perpendicular to u.
+        // Scale seeds separately so neither a large norm nor a tiny norm
+        // turns a representable directional derivative into zero/NaN.
+        for lane in 0..LANES {
+            let seeds = components.map(|c| c.d[lane]);
+            let finite = seeds.iter().all(|d| d.is_finite());
+            let seed_scale = if finite {
+                seeds.iter().map(|d| d.abs()).fold(0.0_f64, f64::max)
+            } else {
+                1.0
+            };
+            if seed_scale == 0.0 {
+                continue;
+            }
+            let d = seeds.map(|v| v / seed_scale);
+            let ratio = seed_scale / scale;
+            for i in 0..N {
+                // Pairwise form of (I - uu^T / r2) d. Avoid 1 - u_i^2
+                // and preserve exact cancellation of equal radial seeds.
+                let mut projected = 0.0;
+                for j in 0..N {
+                    if j != i {
+                        projected += u[j] * (u[j] * d[i] - u[i] * d[j]);
+                    }
+                }
+                projected /= n * r2;
+                out[i].d[lane] = if ratio.is_finite() {
+                    projected * ratio
+                } else {
+                    // Ratio alone can overflow; apply the projected seed
+                    // first. A true unrepresentable derivative stays infinite.
+                    (projected * seed_scale) / scale
+                };
+            }
+        }
+        out
+    }
     fn mulf(self, k: f64) -> Self {
         self.chain(self.v * k, k)
     }
@@ -222,6 +271,21 @@ fn vector_norm<T: Scalar, const N: usize>(components: [T; N], squared: T) -> T {
     }
     // Preserve the zero-origin and non-finite conventions.
     squared.sqrt()
+}
+
+/// For ordinary finite lengths preserve the established division path.
+/// A finite vector whose length rounded into the subnormal range or
+/// overflowed still has a representable direction in normalized space.
+fn exceptional_unit<T: Scalar, const N: usize>(components: [T; N], norm: T) -> Option<[T; N]> {
+    if (norm.val().is_subnormal() || norm.val().is_infinite())
+        && components.iter().all(|x| x.val().is_finite())
+    {
+        let scale = components.iter().map(|x| x.val().abs()).fold(0.0_f64, f64::max);
+        if scale > 0.0 {
+            return Some(T::scaled_unit(components, scale));
+        }
+    }
+    None
 }
 
 /// A 2D vector of scalars.
@@ -263,7 +327,9 @@ impl<T: Scalar> V2<T> {
     /// Unit vector; a zero vector stays zero instead of becoming NaN.
     pub fn unit(self) -> Self {
         let n = self.norm();
-        if n.val() > 0.0 {
+        if let Some([x, y]) = exceptional_unit([self.x, self.y], n) {
+            V2::new(x, y)
+        } else if n.val() > 0.0 {
             V2::new(self.x / n, self.y / n)
         } else {
             self
@@ -318,7 +384,9 @@ impl<T: Scalar> V3<T> {
     /// Unit vector; a zero vector stays zero instead of becoming NaN.
     pub fn unit(self) -> Self {
         let n = self.norm();
-        if n.val() > 0.0 {
+        if let Some([x, y, z]) = exceptional_unit([self.x, self.y, self.z], n) {
+            V3::new(x, y, z)
+        } else if n.val() > 0.0 {
             V3::new(self.x / n, self.y / n, self.z / n)
         } else {
             self
@@ -405,6 +473,42 @@ pub(crate) fn wrap_angle(a: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_unit_true_direction_when_length_is_unrepresentable() {
+        let h = 1.0 / 2.0_f64.sqrt();
+        let k = 1.0 / 3.0_f64.sqrt();
+        for s in [f64::from_bits(1), 1e-310, 1.0, f64::MAX] {
+            let u = V2::new(s,s).unit();
+            assert!((u.x-h).abs()<2e-14 && (u.y-h).abs()<2e-14, "s={s:e}, u={u:?}");
+            let u = V3::new(s,-s,s).unit();
+            assert!((u.x-k).abs()<2e-14 && (u.y+k).abs()<2e-14 && (u.z-k).abs()<2e-14, "s={s:e}, u={u:?}");
+            let mut x=Dual::cst(s);
+            let mut y=Dual::cst(s);
+            x.d[0]=s; x.d[1]=s; y.d[1]=s;
+            let u=V2::new(x,y).unit();
+            assert!((u.x.v-h).abs()<2e-14 && (u.y.v-h).abs()<2e-14);
+            assert!((u.x.d[0]-h/2.0).abs()<2e-14 && (u.y.d[0]+h/2.0).abs()<2e-14, "s={s:e}, u={u:?}");
+            assert!(u.x.d[1].abs()<2e-14 && u.y.d[1].abs()<2e-14);
+            assert!(u.x.d[2..].iter().chain(&u.y.d[2..]).all(|d| *d==0.0));
+            let mut y=Dual::cst(-s); y.d[1]=-s;
+            let mut z=Dual::cst(s); z.d[1]=s;
+            let u=V3::new(x,y,z).unit();
+            assert!((u.x.d[0]-2.0*k/3.0).abs()<2e-14 && (u.y.d[0]-k/3.0).abs()<2e-14 && (u.z.d[0]+k/3.0).abs()<2e-14, "s={s:e}, u={u:?}");
+            assert!(u.x.d[1].abs()<2e-14 && u.y.d[1].abs()<2e-14 && u.z.d[1].abs()<2e-14);
+        }
+        let big = V2::new(Dual::var(f64::MAX,Some(0)),Dual::var(f64::MAX,Some(1))).unit();
+        assert!(big.x.d[0]>0.0 && big.x.d[1]<0.0 && (big.x.d[0]*f64::MAX-h/2.0).abs()<2e-14);
+        let tiny = V2::new(Dual::var(f64::from_bits(1),Some(0)),Dual::var(f64::from_bits(1),Some(1))).unit();
+        assert_eq!(tiny.x.d[0],f64::INFINITY);
+        assert_eq!(tiny.x.d[1],f64::NEG_INFINITY);
+        assert!(tiny.x.d[2..].iter().chain(&tiny.y.d[2..]).all(|d| *d==0.0));
+        let regular=V3::new(Dual::var(3.0,Some(0)),Dual::var(-4.0,Some(1)),Dual::cst(2.0));
+        let n=regular.norm(); let u=regular.unit();
+        assert_eq!([u.x,u.y,u.z],[regular.x/n,regular.y/n,regular.z/n]);
+        let zero=V2::new(Dual::var(0.0,Some(0)),Dual::var(0.0,Some(1)));
+        let u=zero.unit(); assert_eq!([u.x,u.y],[zero.x,zero.y]);
+    }
 
     #[test]
     fn wide_quotient_preserves_finite_value_and_seed() {
