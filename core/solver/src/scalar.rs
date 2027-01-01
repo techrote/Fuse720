@@ -26,6 +26,8 @@ pub(crate) trait Scalar:
     fn sin(self) -> Self;
     fn cos(self) -> Self;
     fn atan2(self, x: Self) -> Self;
+    /// Norm of finite coordinates using an externally chosen positive magnitude.
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self;
     /// Multiplication by a constant.
     fn mulf(self, k: f64) -> Self;
 }
@@ -48,6 +50,10 @@ impl Scalar for f64 {
     }
     fn atan2(self, x: Self) -> Self {
         f64::atan2(self, x)
+    }
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self {
+        let u = components.map(|c| c / scale);
+        u.iter().map(|c| c * c).sum::<f64>().sqrt() * scale
     }
     fn mulf(self, k: f64) -> Self {
         self * k
@@ -170,9 +176,39 @@ impl Scalar for Dual {
         }
         Dual { v, d }
     }
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self {
+        let u = components.map(|c| c.v / scale);
+        let n = u.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let mut d = [0.0; LANES];
+        // Differentiate the norm directly, as sum(unit_i * dc_i). Differentiating
+        // the rescaling divisions first can overflow for subnormal magnitudes,
+        // although the final directional derivative is entirely representable.
+        for (component, coordinate) in components.iter().zip(u) {
+            let direction = coordinate / n;
+            for (out, seed) in d.iter_mut().zip(component.d) {
+                *out += direction * seed;
+            }
+        }
+        Dual { v: n * scale, d }
+    }
     fn mulf(self, k: f64) -> Self {
         self.chain(self.v * k, k)
     }
+}
+
+/// Retain the ordinary arithmetic sequence for typical sketch coordinates.
+/// Squared norms below 1e-300 risk underflow or loss of precision; infinite
+/// squared norms can still represent finite lengths. Scale only in these cases.
+fn vector_norm<T: Scalar, const N: usize>(components: [T; N], squared: T) -> T {
+    let v = squared.val();
+    if v < 1e-300 || v.is_infinite() {
+        let scale = components.iter().map(|x| x.val().abs()).fold(0.0_f64, f64::max);
+        if scale > 0.0 && scale.is_finite() {
+            return T::scaled_norm(components, scale);
+        }
+    }
+    // Preserve the zero-origin and non-finite conventions.
+    squared.sqrt()
 }
 
 /// A 2D vector of scalars.
@@ -205,7 +241,7 @@ impl<T: Scalar> V2<T> {
         self.x * o.y - self.y * o.x
     }
     pub fn norm(self) -> T {
-        self.dot(self).sqrt()
+        vector_norm([self.x, self.y], self.dot(self))
     }
     /// Rotated by +90 degrees.
     pub fn perp(self) -> Self {
@@ -264,7 +300,7 @@ impl<T: Scalar> V3<T> {
         )
     }
     pub fn norm(self) -> T {
-        self.dot(self).sqrt()
+        vector_norm([self.x, self.y, self.z], self.dot(self))
     }
     /// Unit vector; a zero vector stays zero instead of becoming NaN.
     pub fn unit(self) -> Self {
@@ -356,6 +392,42 @@ pub(crate) fn wrap_angle(a: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_scale_vector_norm_values_and_gradients() {
+        for scale in [1e-310, 1e-250, 1e-164, 1.0, 1e160, 1e250] {
+            let a = V2::new(-3.0 * scale, 4.0 * scale).norm();
+            assert!((a / scale - 5.0).abs() < 1e-10, "scale={scale:e}, norm={a:e}");
+            let b = V2::new(Dual::var(-3.0 * scale, Some(0)), Dual::var(4.0 * scale, Some(1))).norm();
+            assert!((b.v / scale - 5.0).abs() < 1e-10);
+            assert!((b.d[0] + 0.6).abs() < 1e-10 && (b.d[1] - 0.8).abs() < 1e-10, "scale={scale:e}, norm={b:?}");
+            assert!(b.d[2..].iter().all(|d| *d == 0.0));
+
+            let n = V3::new(2.0 * scale, -3.0 * scale, 6.0 * scale).norm();
+            assert!((n / scale - 7.0).abs() < 1e-10);
+            let mut x = Dual::var(2.0 * scale, Some(0));
+            let mut y = Dual::var(-3.0 * scale, Some(1));
+            let z = Dual::var(6.0 * scale, Some(2));
+            x.d[3] = 3.0;
+            y.d[3] = 2.0;
+            let n = V3::new(x, y, z).norm();
+            assert!((n.v / scale - 7.0).abs() < 1e-10);
+            for (i, want) in [2.0 / 7.0, -3.0 / 7.0, 6.0 / 7.0, 0.0].into_iter().enumerate() {
+                assert!((n.d[i] - want).abs() < 1e-10, "scale={scale:e}, norm={n:?}");
+            }
+            assert!(n.d[4..].iter().all(|d| *d == 0.0));
+        }
+    }
+
+    #[test]
+    fn wide_scale_zero_and_unrepresentable_norm_conventions() {
+        let z = V2::new(Dual::var(0.0, Some(0)), Dual::var(0.0, Some(1))).norm();
+        assert_eq!(z.v, 0.0);
+        assert_eq!(z.d, [0.0; LANES]);
+        assert!(V2::new(f64::MAX, f64::MAX).norm().is_infinite());
+        assert!(V3::new(1.0, f64::NAN, 2.0).norm().is_nan());
+        assert!(V3::new(1.0, f64::INFINITY, 2.0).norm().is_infinite());
+    }
 
     #[test]
     fn atan2_derivatives_preserve_scale_and_quadrant() {

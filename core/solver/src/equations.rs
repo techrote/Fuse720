@@ -1394,6 +1394,19 @@ impl EqKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_scale_circle_contact_side_retains_signed_geometry() {
+        let eq = EqKind::TanCirclesAt { e: [0, 1], c1: [2, 3], c2: [4, 5] };
+        for scale in [1e-250, 1e-164, 1.0, 1e160, 1e250] {
+            let same = [0.0, 0.0, 3.0 * scale, 4.0 * scale, 6.0 * scale, 8.0 * scale];
+            let opposite = [0.0, 0.0, 3.0 * scale, 4.0 * scale, -6.0 * scale, -8.0 * scale];
+            let degenerate = [0.0, 0.0, 0.0, 0.0, 6.0 * scale, 8.0 * scale];
+            assert!((eq.contact_side(&same) - 1.0).abs() < 1e-12, "scale={scale:e}");
+            assert!((eq.contact_side(&opposite) + 1.0).abs() < 1e-12, "scale={scale:e}");
+            assert_eq!(eq.contact_side(&degenerate), 0.0);
+        }
+    }
+
     use super::*;
     use crate::scalar::{Dual, LANES};
     use crate::spline::clamped_uniform_knots;
