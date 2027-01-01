@@ -7,6 +7,8 @@
 #include <string>
 
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRep_Builder.hxx>
 #include <ShapeBuild_ReShape.hxx>
@@ -30,6 +32,7 @@
 #include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/datum.hpp"
 #include "mitcad/geometry/edge_continuity.hpp"
+#include "mitcad/geometry/dressup.hpp"
 #include "mitcad/geometry/faceops.hpp"
 #include "mitcad/geometry/hole.hpp"
 #include "mitcad/geometry/persist.hpp"
@@ -834,6 +837,126 @@ void test_fuse720_split_rim() {
   CHECK(find_complete_named_circular_rim(cover, expected, names).size() == 1);
   CHECK_NEAR_TOL(volume(cover), original_volume, 1e-9);
 }
+
+void test_fuse720_cover_finish() {
+  constexpr double W=60, D=40, H=5, R=3.5, depth=0.4, c=0.2, f=0.6;
+  const ShapePtr blank=extrude("F30", {rectangle(1,0,0,W,D)}, 0,H);
+  HoleSpec seat;
+  seat.feature="F31"; seat.type=HoleType::Counterdrill; seat.diameter=3.6;
+  seat.counterbore_diameter=2*R; seat.counterbore_depth=depth;
+  seat.countersink_angle=2*std::atan(1.7/1.6); seat.extent=HoleExtent::ThroughAll;
+  seat.positions={gp_Ax1(gp_Pnt(15,20,H),gp_Dir(0,0,-1)),
+                  gp_Ax1(gp_Pnt(45,20,H),gp_Dir(0,0,-1))}; seat.bodies={blank};
+  const auto cut=boolean(BooleanOp::Cut,{blank.get()},*hole_tool(seat));
+  CHECK(cut.pieces.size()==1); if(cut.pieces.size()!=1)return;
+  const Shape& cover=*cut.pieces.front().shape;
+  const double V=volume(cover);
+  const auto original_bytes=serialize_shape(cover);
+  const auto valid=[](const Shape& s){return solids(s).size()==1 && BRepCheck_Analyzer(s.occt()).IsValid();};
+  const std::string cap=end_cap("F30",1);
+  const std::array<std::string,2> mouth_names{cap,"F31:hole0.cbore_wall"};
+  const gp_Circ mouth(gp_Ax2(gp_Pnt(15,20,H),gp_Dir(0,0,1)),R);
+  const gp_Circ seat_inner(gp_Ax2(gp_Pnt(15,20,H-depth),gp_Dir(0,0,1)),R);
+  const gp_Circ other_mouth(gp_Ax2(gp_Pnt(45,20,H),gp_Dir(0,0,1)),R);
+  const std::array<std::string,2> seat_names{"F31:hole0.cbore_wall","F31:hole0.cdrill"};
+  const std::array<std::string,2> other_names{cap,"F31:hole1.cbore_wall"};
+  CHECK(valid(cover));
+  const auto control=find_complete_named_circular_rim(cover,mouth,mouth_names);
+  CHECK(control.size()==1); if(control.size()!=1)return;
+  ChamferSpec bevel; bevel.distance=c;
+  const ShapePtr single=chamfer("F32", cover, {cover.edge_name(control.front())}, bevel);
+  const double bevel_loss=kPi*(R*c*c+c*c*c/3);
+  CHECK(valid(*single)); CHECK_NEAR_TOL(V-volume(*single),bevel_loss,1e-7);
+  CHECK(!find_complete_named_circular_rim(*single,seat_inner,seat_names).empty());
+  CHECK(!find_complete_named_circular_rim(*single,other_mouth,other_names).empty());
+  CHECK(find_complete_named_circular_rim(*single,mouth,mouth_names).empty());
+
+  // Force a real topological split while retaining its exact incident faces.
+  BRepBuilderAPI_Copy copy(cover.occt());
+  ShapeUpgrade_ShapeDivideClosedEdges divider(copy.Shape());
+  divider.SetNbSplitPoints(1);
+  CHECK(divider.Perform());
+  std::vector<Shape::NamedFace> mapped;
+  for(int i=0;i<cover.face_count();++i){
+    const auto face=divider.GetContext()->Apply(copy.ModifiedShape(cover.face(i)));
+    CHECK(face.ShapeType()==TopAbs_FACE);
+    if(face.ShapeType()==TopAbs_FACE)mapped.push_back({face,cover.face_names(i)});
+  }
+  const Shape split(divider.Result(),mapped);
+  CHECK(valid(split)); CHECK_NEAR_TOL(volume(split),V,1e-9);
+  const auto split_bytes=serialize_shape(split);
+  const auto arcs=find_complete_named_circular_rim(split,mouth,mouth_names);
+  CHECK(arcs.size()==2); if(arcs.size()!=2)return;
+  std::vector<std::string> names;
+  for(int a:arcs) names.push_back(split.edge_name(a));
+  CHECK(!names[0].empty() && !names[1].empty() && names[0]!=names[1]);
+  std::printf("finish split selected %s + %s\n",names[0].c_str(),names[1].c_str());
+  const auto bevelled=chamfer("F32",split,names,bevel);
+  CHECK(valid(*bevelled)); CHECK_NEAR_TOL(V-volume(*bevelled),bevel_loss,1e-7);
+  CHECK(!find_complete_named_circular_rim(*bevelled,seat_inner,seat_names).empty());
+  CHECK(!find_complete_named_circular_rim(*bevelled,other_mouth,other_names).empty());
+  CHECK(find_complete_named_circular_rim(*bevelled,mouth,mouth_names).empty());
+  // The bottom/front edge is geometrically far from the drilled seats. The
+  // second feature must neither change their walls nor recover stale rim IDs.
+  const std::string outer=edge(start_cap("F30",1),side("F30",1,0));
+  CHECK(bevelled->find_edges(outer).size()==1);
+  const auto finished=fillet("F33",*bevelled,{outer},f);
+  CHECK(valid(*finished));
+  const auto single_finished=fillet("F33",*single,{outer},f);
+  CHECK(valid(*single_finished));
+  GProp_GProps overlap_properties;
+  BRepAlgoAPI_Common overlap(finished->occt(),single_finished->occt());
+  CHECK(overlap.IsDone());
+  if(overlap.IsDone()){
+    BRepGProp::VolumeProperties(overlap.Shape(),overlap_properties);
+    CHECK_NEAR_TOL(overlap_properties.Mass(),volume(*finished),1e-9);
+    CHECK_NEAR_TOL(overlap_properties.Mass(),volume(*single_finished),1e-9);
+  }
+  CHECK_NEAR_TOL(volume(*bevelled)-volume(*finished),W*fillet_loss(f),1e-7);
+  CHECK_NEAR_TOL(V-volume(*finished),bevel_loss+W*fillet_loss(f),1e-7);
+  CHECK(!find_complete_named_circular_rim(*finished,seat_inner,seat_names).empty());
+  CHECK(!find_complete_named_circular_rim(*finished,other_mouth,other_names).empty());
+  // A genuine 45-degree conical B-rep across the selected mouth; both axial
+  // ring endpoints are measured by their actual analytic circular curves.
+  int cone_faces=0, top_rings=0, lower_rings=0;
+  for(int i=0;i<finished->face_count();++i){
+    const BRepAdaptor_Surface surface(finished->face(i));
+    if(surface.GetType()==GeomAbs_Cone){
+      const auto cone=surface.Cone();
+      if(std::abs(cone.Axis().Location().X()-15)<1e-7 &&
+         std::abs(cone.Axis().Location().Y()-20)<1e-7 &&
+         std::abs(std::abs(cone.SemiAngle())-kPi/4)<1e-7)++cone_faces;
+    }
+  }
+  for(int i=0;i<finished->edge_count();++i){
+    const BRepAdaptor_Curve curve(finished->edge(i));
+    if(curve.GetType()!=GeomAbs_Circle)continue;
+    const auto circle=curve.Circle();
+    const auto p=circle.Location();
+    if(std::abs(p.X()-15)>1e-7 || std::abs(p.Y()-20)>1e-7)continue;
+    if(std::abs(p.Z()-H)<1e-7 && std::abs(circle.Radius()-(R+c))<1e-7)++top_rings;
+    if(std::abs(p.Z()-(H-c))<1e-7 && std::abs(circle.Radius()-R)<1e-7)++lower_rings;
+  }
+  CHECK(cone_faces>0 && top_rings>0 && lower_rings>0);
+  const auto reopened=deserialize_shape(serialize_shape(*finished));
+  CHECK(valid(*reopened));
+  CHECK_NEAR_TOL(volume(*reopened),volume(*finished),1e-9);
+  CHECK(reopened->face_count()==finished->face_count());
+  CHECK(reopened->edge_count()==finished->edge_count());
+  CHECK(!find_complete_named_circular_rim(*reopened,seat_inner,seat_names).empty());
+  CHECK(!find_complete_named_circular_rim(*reopened,other_mouth,other_names).empty());
+  // No valid edge can be fabricated from a missing exact incident name.
+  bool refused=false;
+  try { const auto invalid=chamfer("F34",*reopened,{"nonexistent exact edge selection"},bevel); (void)invalid; }
+  catch (const std::exception& e) { refused=true; std::printf("finish negative rejected: %s\n",e.what()); }
+  CHECK(refused);
+  CHECK(valid(cover)); CHECK(valid(split)); CHECK_NEAR_TOL(volume(cover),V,1e-9);
+  CHECK_NEAR_TOL(volume(split),V,1e-9); CHECK_NEAR_TOL(volume(*finished),V-bevel_loss-W*fillet_loss(f),1e-7);
+  CHECK(serialize_shape(cover)==original_bytes); CHECK(serialize_shape(split)==split_bytes);
+  std::printf("finish analytic loss: chamfer %.9f (expected %.9f), fillet %.9f (expected %.9f), final %.9f mm3\n",
+              V-volume(*bevelled),bevel_loss,volume(*bevelled)-volume(*finished),W*fillet_loss(f),volume(*finished));
+}
+
 } // namespace
 
 void hole_tests() {
@@ -848,6 +971,7 @@ void hole_tests() {
   guarded("test_to_next", test_to_next);
   guarded("test_fuse720_counterdrill_shell", test_fuse720_counterdrill_shell);
   guarded("test_fuse720_split_rim", test_fuse720_split_rim);
+  guarded("test_fuse720_cover_finish", test_fuse720_cover_finish);
 }
 
 } // namespace test
