@@ -1,0 +1,1226 @@
+[
+  {
+    "comment": "Shared enclosure native dimensions/anchored hole fixture"
+  },
+  {
+    "cmd": "add_parameter",
+    "name": "Width",
+    "expression": "100 mm"
+  },
+  {
+    "cmd": "add_parameter",
+    "name": "Length",
+    "expression": "70 mm"
+  },
+  {
+    "cmd": "sketch.create"
+  },
+  {
+    "width": 100,
+    "cmd": "sketch.add_rectangle",
+    "height": 70,
+    "corner": [
+      0,
+      0
+    ],
+    "sketch": "F1"
+  },
+  {
+    "cmd": "set_parameter",
+    "name": "d1",
+    "expression": "Width"
+  },
+  {
+    "cmd": "set_parameter",
+    "name": "d2",
+    "expression": "Length"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "extrude",
+      "profiles": [
+        {
+          "sketch": "F1",
+          "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"
+        }
+      ],
+      "extent": {
+        "type": "distance",
+        "distance": 16
+      },
+      "operation": "new_body"
+    },
+    "name": "BaseBlank"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "shell",
+      "body": "F2.b0",
+      "face_thicknesses": [
+        {
+          "inside": 3,
+          "faces": [
+            "F2:start(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})"
+          ]
+        }
+      ],
+      "faces": [
+        "F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})"
+      ],
+      "inside": 8
+    },
+    "name": "BaseShell"
+  },
+  {
+    "expect": {
+      "feature": "BaseShell",
+      "body": "F2.b0",
+      "volume": 53032,
+      "tolerance": 1E-06,
+      "status": "ok"
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "flat": true,
+      "participants": [
+        "F2.b0"
+      ],
+      "extent": {
+        "type": "distance",
+        "depth": 7
+      },
+      "diameter": 3.3,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F2:side(c1[c4,c2])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "edge1": "E{F2:side(c4[c3,c1])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "offset2": 14,
+        "body": "F2.b0",
+        "face": "F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "BasePilot1"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "flat": true,
+      "participants": [
+        "F2.b0"
+      ],
+      "extent": {
+        "type": "distance",
+        "depth": 7
+      },
+      "diameter": 3.3,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F2:side(c3[c2,c4])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "edge1": "E{F2:side(c4[c3,c1])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "offset2": 14,
+        "body": "F2.b0",
+        "face": "F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "BasePilot2"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "flat": true,
+      "participants": [
+        "F2.b0"
+      ],
+      "extent": {
+        "type": "distance",
+        "depth": 7
+      },
+      "diameter": 3.3,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F2:side(c1[c4,c2])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "edge1": "E{F2:side(c2[c1,c3])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "offset2": 14,
+        "body": "F2.b0",
+        "face": "F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "BasePilot3"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "flat": true,
+      "participants": [
+        "F2.b0"
+      ],
+      "extent": {
+        "type": "distance",
+        "depth": 7
+      },
+      "diameter": 3.3,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F2:side(c3[c2,c4])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "edge1": "E{F2:side(c2[c1,c3])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}",
+        "offset2": 14,
+        "body": "F2.b0",
+        "face": "F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "BasePilot4"
+  },
+  {
+    "expect": {
+      "volume": 52792.516392,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "construction_plane",
+      "definition": {
+        "type": "offset",
+        "distance": 16,
+        "plane": "xy"
+      }
+    },
+    "name": "LidPlane"
+  },
+  {
+    "plane": "F8",
+    "cmd": "sketch.create"
+  },
+  {
+    "width": 100,
+    "cmd": "sketch.add_rectangle",
+    "height": 70,
+    "corner": [
+      0,
+      0
+    ],
+    "sketch": "F9"
+  },
+  {
+    "expression": "Width",
+    "name": "d23",
+    "cmd": "set_parameter"
+  },
+  {
+    "expression": "Length",
+    "name": "d24",
+    "cmd": "set_parameter"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "extrude",
+      "profiles": [
+        {
+          "sketch": "F9",
+          "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"
+        }
+      ],
+      "extent": {
+        "type": "distance",
+        "distance": 5
+      },
+      "operation": "new_body"
+    },
+    "name": "LidBlank"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "extent": {
+        "type": "through_all"
+      },
+      "participants": [
+        "F10.b0"
+      ],
+      "kind": {
+        "type": "counterdrill",
+        "depth": 0.4,
+        "angle": 1.6313838466324468,
+        "diameter": 7
+      },
+      "diameter": 3.6,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c1[c4,c2])}",
+        "edge1": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c4[c3,c1])}",
+        "offset2": 14,
+        "body": "F10.b0",
+        "face": "F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "LidCounterdrill1"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "extent": {
+        "type": "through_all"
+      },
+      "participants": [
+        "F10.b0"
+      ],
+      "kind": {
+        "type": "counterdrill",
+        "depth": 0.4,
+        "angle": 1.6313838466324468,
+        "diameter": 7
+      },
+      "diameter": 3.6,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c3[c2,c4])}",
+        "edge1": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c4[c3,c1])}",
+        "offset2": 14,
+        "body": "F10.b0",
+        "face": "F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "LidCounterdrill2"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "extent": {
+        "type": "through_all"
+      },
+      "participants": [
+        "F10.b0"
+      ],
+      "kind": {
+        "type": "counterdrill",
+        "depth": 0.4,
+        "angle": 1.6313838466324468,
+        "diameter": 7
+      },
+      "diameter": 3.6,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c1[c4,c2])}",
+        "edge1": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c2[c1,c3])}",
+        "offset2": 14,
+        "body": "F10.b0",
+        "face": "F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "LidCounterdrill3"
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "extent": {
+        "type": "through_all"
+      },
+      "participants": [
+        "F10.b0"
+      ],
+      "kind": {
+        "type": "counterdrill",
+        "depth": 0.4,
+        "angle": 1.6313838466324468,
+        "diameter": 7
+      },
+      "diameter": 3.6,
+      "placement": {
+        "offset1": 4,
+        "edge2": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c3[c2,c4])}",
+        "edge1": "E{F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F10:side(c2[c1,c3])}",
+        "offset2": 14,
+        "body": "F10.b0",
+        "face": "F10:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+        "type": "face_offsets"
+      },
+      "type": "hole"
+    },
+    "name": "LidCounterdrill4"
+  },
+  {
+    "expect": {
+      "volume": 34670.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 52792.516392,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "bodies": 2,
+        "pairs": []
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 7000
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            8
+          ]
+        }
+      },
+      "result": {
+        "area": 2464
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            12
+          ]
+        }
+      },
+      "result": {
+        "area": 2429.7880560024073
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            16.5
+          ]
+        }
+      },
+      "result": {
+        "area": 6959.284959209476
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            19.8
+          ]
+        }
+      },
+      "result": {
+        "area": 6911.752662360663
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            20.8
+          ]
+        }
+      },
+      "result": {
+        "area": 6846.0619599741
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "fillet",
+      "radius": 1.2,
+      "body": "F2.b0",
+      "edges": [
+        "E{F2:side(c1[c4,c2])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}"
+      ]
+    },
+    "name": "BaseRimFillet"
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "BaseRimFillet"
+    }
+  },
+  {
+    "expect": {
+      "volume": 34670.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 52761.61372752923,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 34670.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 23,
+        "revision": 23,
+        "marker": 15,
+        "undo": "Add BaseRimFillet"
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "uid": "F15",
+        "query": "can_reorder",
+        "index": 2
+      },
+      "result": {
+        "ok": false
+      }
+    }
+  },
+  {
+    "expect": {
+      "command": {
+        "uid": "F15",
+        "index": 2,
+        "cmd": "reorder_feature"
+      },
+      "error_contains": "does not come before"
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 23,
+        "revision": 23,
+        "marker": 15,
+        "undo": "Add BaseRimFillet"
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "uid": "F15",
+        "query": "can_reorder",
+        "index": 7
+      },
+      "result": {
+        "ok": true
+      }
+    }
+  },
+  {
+    "expression": "112 mm",
+    "name": "Width",
+    "cmd": "set_parameter"
+  },
+  {
+    "expression": "76 mm",
+    "name": "Length",
+    "cmd": "set_parameter"
+  },
+  {
+    "label": "Resize enclosure",
+    "depth": 23,
+    "cmd": "merge_undo"
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 24,
+        "revision": 25,
+        "marker": 15,
+        "undo": "Resize enclosure"
+      }
+    }
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "expect": {
+      "volume": 52761.61372752923,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 34670.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "cmd": "redo"
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "uid": "F15",
+    "index": 7,
+    "cmd": "reorder_feature"
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "uid": "F3",
+    "suppressed": true,
+    "cmd": "suppress_feature"
+  },
+  {
+    "expect": {
+      "error_contains": "suggestions only, not applied",
+      "status": "error",
+      "feature": "F15"
+    }
+  },
+  {
+    "expect": {
+      "error_contains": "has no face",
+      "status": "error",
+      "feature": "F4"
+    }
+  },
+  {
+    "expect": {
+      "volume": 136192,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 25,
+        "undo": "Move BaseRimFillet",
+        "revision": 26,
+        "marker": 15,
+        "redo": "Suppress BaseShell"
+      }
+    }
+  },
+  {
+    "cmd": "set_marker",
+    "temporary": true,
+    "position": 7
+  },
+  {
+    "expect": {
+      "volume": 61072.516392,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 25,
+        "undo": "Move BaseRimFillet",
+        "revision": 26,
+        "marker": 7,
+        "redo": "Suppress BaseShell"
+      }
+    }
+  },
+  {
+    "cmd": "set_marker",
+    "temporary": true,
+    "position": 15
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 25,
+        "undo": "Move BaseRimFillet",
+        "revision": 26,
+        "marker": 15,
+        "redo": "Suppress BaseShell"
+      }
+    }
+  },
+  {
+    "cmd": "redo"
+  },
+  {
+    "expect": {
+      "error_contains": "suggestions only, not applied",
+      "status": "error",
+      "feature": "F15"
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "volume": 61037.905407792736,
+      "body": "F2.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "volume": 42230.2416799,
+      "body": "F10.b0",
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "interference"
+      },
+      "result": {
+        "pairs": [],
+        "bodies": 2
+      },
+      "bodies": 2
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 25,
+        "undo": "Move BaseRimFillet",
+        "revision": 26,
+        "marker": 15,
+        "redo": "Suppress BaseShell"
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "result": {
+        "area": 8512
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            8
+          ]
+        }
+      },
+      "result": {
+        "area": 2752
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F2.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            12
+          ]
+        }
+      },
+      "result": {
+        "area": 2717.7880560024073
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            16.5
+          ]
+        }
+      },
+      "result": {
+        "area": 8471.284959209477
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            19.8
+          ]
+        }
+      },
+      "result": {
+        "area": 8423.752662360663
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "section",
+        "bodies": [
+          "F10.b0"
+        ],
+        "plane": {
+          "normal": [
+            0,
+            0,
+            1
+          ],
+          "origin": [
+            0,
+            0,
+            20.8
+          ]
+        }
+      },
+      "result": {
+        "area": 8358.0619599741
+      },
+      "tolerance": 1E-05
+    }
+  },
+  {
+    "expect": {
+      "value": 112,
+      "parameter": "Width"
+    }
+  },
+  {
+    "expect": {
+      "value": 76,
+      "parameter": "Length"
+    }
+  },
+  {
+    "expect": {
+      "value": 112,
+      "parameter": "d1"
+    }
+  },
+  {
+    "expect": {
+      "value": 112,
+      "parameter": "d23"
+    }
+  },
+  {
+    "expect": {
+      "value": 76,
+      "parameter": "d2"
+    }
+  },
+  {
+    "expect": {
+      "value": 76,
+      "parameter": "d24"
+    }
+  }
+]
