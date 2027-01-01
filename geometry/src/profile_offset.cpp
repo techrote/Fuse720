@@ -17,7 +17,10 @@
 #include <string>
 #include <utility>
 
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <NCollection_List.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -194,6 +197,110 @@ Segment edge_segment(const Frame& frame, const TopoDS_Edge& edge) {
   return spline_segment(frame, spline);
 }
 
+// A set of three or more circular holes can be silently lost or returned
+// as disconnected arcs by a simultaneous planar wire offset. Construct
+// the real native union of the grown disks instead. Match each exposed
+// circle/arc to its original support (not to a nearest edge or name guess).
+// The earlier offset_area checks still control outer reach/split/refusal.
+std::vector<Loop> round_hole_union(const Frame& frame, const Region& region, double distance) {
+  std::vector<Segment> circles;
+  for (std::size_t i = 1; i < region.loops.size(); ++i) {
+    Segment circle = region.loops[i].segments.front();
+    circle.radius -= distance;
+    circles.push_back(std::move(circle));
+  }
+  const double tol = Precision::Confusion();
+  bool overlap = false;
+  for (std::size_t i = 0; i < circles.size(); ++i) {
+    for (std::size_t j = i + 1; j < circles.size(); ++j) {
+      const double separation = circles[i].center.Distance(circles[j].center);
+      const double gap = separation - circles[i].radius - circles[j].radius;
+      overlap = overlap || gap < -tol;
+      if (std::abs(gap) <= tol) {
+        throw std::invalid_argument("the inward profile offset makes two round holes touch at a point: "
+                                    "use a smaller or larger offset");
+      }
+    }
+  }
+  if (!overlap) {
+    std::vector<Loop> separated;
+    for (const Segment& circle : circles) separated.push_back(Loop{{circle}});
+    return separated;
+  }
+  TopoDS_Shape united;
+  for (const Segment& circle : circles) {
+    throw_if_cancelled();
+    Region disk;
+    disk.loops.push_back(Loop{{circle}});
+    const ProfileFace face = make_profile(frame, disk, tol);
+    if (united.IsNull()) {
+      united = face.face;
+      continue;
+    }
+    BRepAlgoAPI_Fuse fuse;
+    NCollection_List<TopoDS_Shape> arguments, tools;
+    arguments.Append(united);
+    tools.Append(face.face);
+    fuse.SetArguments(arguments);
+    fuse.SetTools(tools);
+    fuse.SetNonDestructive(true);
+    fuse.Build();
+    if (!fuse.IsDone() || fuse.HasErrors()) {
+      throw std::invalid_argument(kCannot);
+    }
+    fuse.SimplifyResult(true, true);
+    united = fuse.Shape();
+    if (united.IsNull() || !BRepCheck_Analyzer(united, true, true).IsValid()) {
+      throw std::invalid_argument(kCannot);
+    }
+  }
+  std::vector<Loop> loops;
+  for (TopExp_Explorer f(united, TopAbs_FACE); f.More(); f.Next()) {
+    const TopoDS_Face face = TopoDS::Face(f.Current());
+    const TopoDS_Wire outer = BRepTools::OuterWire(face);
+    if (outer.IsNull()) {
+      throw std::invalid_argument(kCannot);
+    }
+    for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+      if (!w.Current().IsSame(outer)) {
+        // A ring of merged voids encloses a disconnected island of material.
+        // It is not another hole to subtract from the main sketch region.
+        throw std::invalid_argument(kSplit);
+      }
+    }
+    Loop loop;
+    for (BRepTools_WireExplorer e(outer); e.More(); e.Next()) {
+      Segment s = edge_segment(frame, e.Current());
+      if (s.kind != SegmentKind::Circle && s.kind != SegmentKind::Arc) {
+        throw std::invalid_argument(kCannot);
+      }
+      const Segment* source = nullptr;
+      for (const Segment& circle : circles) {
+        if (s.center.Distance(circle.center) <= tol &&
+            std::abs(s.radius - circle.radius) <= tol) {
+          if (source) {
+            throw std::invalid_argument(kCannot);
+          }
+          source = &circle;
+        }
+      }
+      if (!source) {
+        throw std::invalid_argument(kCannot);
+      }
+      s.name = source->name;
+      loop.segments.push_back(std::move(s));
+    }
+    if (loop.segments.empty()) {
+      throw std::invalid_argument(kCannot);
+    }
+    loops.push_back(std::move(loop));
+  }
+  if (loops.empty()) {
+    throw std::invalid_argument(kCannot);
+  }
+  return loops;
+}
+
 // One region offset (see offset_regions).
 Region offset_region(const Frame& frame, const Region& region, double distance) {
   const ProfileFace profile = make_profile(frame, region);
@@ -299,6 +406,22 @@ Region offset_region(const Frame& frame, const Region& region, double distance) 
     const ProfileFace checked = make_profile(frame, result, Precision::Confusion());
     if (checked.pinched) {
       throw std::invalid_argument(reach_message("profile", std::nullopt));
+    }
+    return result;
+  }
+  if (distance < 0.0 && region.loops.size() >= 4 &&
+      std::all_of(region.loops.begin() + 1, region.loops.end(), [](const Loop& loop) {
+        return loop.segments.size() == 1 && loop.segments.front().kind == SegmentKind::Circle;
+      })) {
+    for (Loop& loop : round_hole_union(frame, region, distance)) {
+      result.loops.push_back(std::move(loop));
+    }
+    const ProfileFace checked = make_profile(frame, result, Precision::Confusion());
+    if (checked.pinched) {
+      throw std::invalid_argument(reach_message("profile", std::nullopt));
+    }
+    if (!BRepCheck_Analyzer(checked.face, true, true).IsValid()) {
+      throw std::invalid_argument(kCannot);
     }
     return result;
   }
