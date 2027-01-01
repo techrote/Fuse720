@@ -76,7 +76,16 @@ std::vector<ModelCurve> intersection_curves(const Path& first, const gp_Dir& fir
     if (box.IsVoid()) {
       throw std::invalid_argument("an intersection curve needs curves of both sketches");
     }
-    const double reach = box.CornerMin().Distance(box.CornerMax()) + 1.0;
+    // For any intersection p + t*a = q + u*b, cross q-p with b:
+    // |t| sin(angle(a,b)) <= |q-p|, and likewise for |u|. The
+    // diagonal bounds |q-p| for all points on the bounded paths.
+    // Using the diagonal alone truncates the crossing of oblique
+    // sketch planes, even when their original paths are close.
+    const double sine = gp_Vec(first_direction).Crossed(gp_Vec(second_direction)).Magnitude();
+    const double reach = box.CornerMin().Distance(box.CornerMax()) / sine + 1.0;
+    if (!std::isfinite(reach) || !std::isfinite(2.0 * reach)) {
+      throw std::invalid_argument("the intersection of the swept curves reaches beyond the finite model");
+    }
     BRepAlgoAPI_Section section(swept(a, first_direction, reach), swept(b, second_direction, reach), false);
     section.Approximation(true);
     section.ComputePCurveOn1(false);

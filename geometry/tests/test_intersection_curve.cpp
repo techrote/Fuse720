@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <stdexcept>
 #include <vector>
 
 #include <Geom_BSplineCurve.hxx>
@@ -195,11 +196,46 @@ void test_two_cylinders_branch() {
   CHECK(ends_at(pieces, gp_Pnt(-20.0, 0.0, 0.0)) > 2 || closed >= 2);
 }
 
+void test_oblique_sketches_reach_their_intersection() {
+  // The two ten-millimetre lines have sketch normals one degree apart.
+  // Their swept planes intersect about 573 mm away, despite the source
+  // lines fitting in a 14.2 mm box. Both endpoints must survive.
+  const Path first{line(gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0))};
+  const Path second{line(gp_Pnt(0, 10, 0), gp_Pnt(10, 10, 0))};
+  for (const double angle : {kPi / 180.0, -kPi / 180.0, 179.0 * kPi / 180.0}) {
+    const gp_Dir a(0, 0, 1);
+    const gp_Dir b(0, std::sin(angle), std::cos(angle));
+    const double z = -10.0 / std::tan(angle);
+    for (const bool swapped : {false, true}) {
+      const auto pieces = swapped ? intersection_curves(second, b, first, a)
+                                  : intersection_curves(first, a, second, b);
+      CHECK(pieces.size() == 1);
+      CHECK(ends_at(pieces, gp_Pnt(0, 0, z)) == 1);
+      CHECK(ends_at(pieces, gp_Pnt(10, 0, z)) == 1);
+      CHECK(on_both(pieces,
+                    [](const gp_Pnt& p) { return std::abs(p.Y()) <= kTolerance; },
+                    [z](const gp_Pnt& p) { return std::abs(p.Z() - z) <= kTolerance; }));
+    }
+  }
+  // Extending the sweeps must not extend either bounded source path.
+  const Path disjoint{line(gp_Pnt(20, 10, 0), gp_Pnt(30, 10, 0))};
+  CHECK(intersection_curves(first, gp_Dir(0, 0, 1), disjoint,
+                            gp_Dir(0, std::sin(kPi / 180.0), std::cos(kPi / 180.0))).empty());
+  bool refused = false;
+  try {
+    (void)intersection_curves(first, gp_Dir(0, 0, 1), second, gp_Dir(0, 0, -1));
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  CHECK(refused);
+}
+
 } // namespace
 
 MITCAD_BUNDLED_TEST(intersection_curve) {
   test::guarded("arc and line", test_arc_and_line);
   test::guarded("two cylinders branch", test_two_cylinders_branch);
+  test::guarded("oblique sketches reach", test_oblique_sketches_reach_their_intersection);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);
     return 1;
