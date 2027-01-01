@@ -557,6 +557,44 @@ void test_to_next() {
   CHECK(throws_with([&] { hole_tool(spec); }, "no material ahead"));
 }
 
+// Staggered separate flanges intersect opposite sides of one drill footprint.
+// An axial overlap is not a clear interval, even though the solids are separate.
+void test_fuse720_to_next_complete_clearance() {
+  const ShapePtr upper = extrude("F40", {rectangle(1, 10, 10, 19.5, 20)}, 12, 16);
+  const ShapePtr stock = extrude("F41", {rectangle(2, 10, 10, 40, 20)}, 2, 6);
+  HoleSpec spec = at_top(6);
+  spec.positions = {gp_Ax1(gp_Pnt(30, 20, 16), gp_Dir(0, 0, -1))};
+  spec.extent = HoleExtent::ToNext;
+  const double segment = 9 * std::acos(0.5 / 3) - 0.5 * std::sqrt(9 - 0.25);
+  for (const auto& interval : {std::pair<double,double>{10,14}, {8,12}, {8,10}}) {
+    const double z0=interval.first, z1=interval.second;
+    const ShapePtr lower = extrude("F42", {rectangle(3, 30.5, 10, 19.5, 20)}, z0, z1);
+    // Overlap, contact, and genuinely clear interval respectively.
+    const bool joined = z1 >= 12;
+    const double depth = joined ? (16 - z0 + 10) / 2 : (4 + 16 - z1) / 2;
+    spec.bodies = {upper, lower, stock};
+    const ShapePtr tool = hole_tool(spec);
+    std::printf("clearance z=[%.1f,%.1f] actual depth %.9f expected %.9f\n",
+                z0, z1, volume(*tool) / (9*kPi), depth);
+    CHECK_NEAR_TOL(volume(*tool), 9*kPi*depth, 1e-8);
+    CHECK(BRepCheck_Analyzer(tool->occt()).IsValid());
+    const BooleanResult cut = boolean(BooleanOp::Cut, {upper.get(), lower.get(), stock.get()}, *tool);
+    CHECK(cut.touched == std::vector<bool>({true, joined, false}));
+    CHECK(cut.pieces.size() == (joined ? 2u : 1u));
+    for (const auto& p : cut.pieces) {
+      CHECK(BRepCheck_Analyzer(p.shape->occt()).IsValid());
+      CHECK(p.sources.size() == 1);
+      if (p.sources == std::vector<std::size_t>{0}) {
+        CHECK_NEAR_TOL(volume(*upper)-volume(*p.shape), 4*segment, 1e-8);
+      } else if (p.sources == std::vector<std::size_t>{1}) {
+        CHECK_NEAR_TOL(volume(*lower)-volume(*p.shape), (z1-z0)*segment, 1e-8);
+      }
+    }
+    spec.bodies = {stock, lower, upper};
+    CHECK_NEAR_TOL(volume(*hole_tool(spec)), 9*kPi*depth, 1e-8);
+  }
+}
+
 // Fuse720 enclosure coupon: actual per-face shell followed by four blind
 // bores and separate lid with four counterdrills. Independent reference:
 // fuse720_counterdrill_shell_oracle.py (square coupon, not rounded enclosure).
@@ -969,6 +1007,7 @@ void hole_tests() {
   guarded("test_print_bridging", test_print_bridging);
   guarded("test_follow_target", test_follow_target);
   guarded("test_to_next", test_to_next);
+  guarded("test_fuse720_to_next_complete_clearance", test_fuse720_to_next_complete_clearance);
   guarded("test_fuse720_counterdrill_shell", test_fuse720_counterdrill_shell);
   guarded("test_fuse720_split_rim", test_fuse720_split_rim);
   guarded("test_fuse720_cover_finish", test_fuse720_cover_finish);
