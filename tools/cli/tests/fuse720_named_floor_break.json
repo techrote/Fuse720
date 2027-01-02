@@ -1,0 +1,459 @@
+[
+  {
+    "comment": "SPDX-License-Identifier: MIT. A successful blind-to-through edit removes only the selected named floor. Undo and redo, then full recompute persist a real downstream error without stale finishing or rebind."
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "ok",
+      "body": "F2.b0",
+      "volume": 23599.18687525271,
+      "faces": 11,
+      "edges": 20,
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "edges",
+        "body": "F2.b0",
+        "geometry": true
+      },
+      "some": {
+        "name": "E{F4:hole0.tip|F4:hole0.wall}",
+        "curve": "circle",
+        "center": [
+          40,
+          20,
+          6
+        ],
+        "radius": 4
+      },
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "feature",
+        "uid": "F5"
+      },
+      "result": {
+        "uid": "F5",
+        "name": "LeftFloorFillet",
+        "status": "ok",
+        "def": {
+          "body": "F2.b0",
+          "edges": [
+            "E{F3:hole0.tip|F3:hole0.wall}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 0,
+        "marker": 5,
+        "features": 5,
+        "bodies": 1
+      }
+    }
+  },
+  {
+    "cmd": "edit_feature",
+    "uid": "F3",
+    "def": {
+      "type": "hole",
+      "placement": {
+        "type": "face",
+        "body": "F2.b0",
+        "face": "F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+        "points": [
+          [
+            20,
+            20,
+            10
+          ]
+        ]
+      },
+      "diameter": 8,
+      "flat": true,
+      "extent": {
+        "type": "through_all"
+      },
+      "participants": [
+        "F2.b0"
+      ]
+    }
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "the body has no edge E{F3:hole0.tip|F3:hole0.wall}"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "suggestions only, not applied"
+    }
+  },
+  {
+    "expect": {
+      "body": "F2.b0",
+      "bodies": 1,
+      "volume": 23296.283245595885,
+      "faces": 9,
+      "edges": 18,
+      "no_edge": "E{F3:hole0.tip|F3:hole0.wall}",
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "edges",
+        "body": "F2.b0",
+        "geometry": true
+      },
+      "some": {
+        "name": "E{F4:hole0.tip|F4:hole0.wall}",
+        "curve": "circle",
+        "center": [
+          40,
+          20,
+          6
+        ],
+        "radius": 4
+      },
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "feature",
+        "uid": "F5"
+      },
+      "result": {
+        "uid": "F5",
+        "name": "LeftFloorFillet",
+        "status": "error",
+        "def": {
+          "body": "F2.b0",
+          "edges": [
+            "E{F3:hole0.tip|F3:hole0.wall}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 1,
+        "marker": 5,
+        "features": 5,
+        "bodies": 1
+      }
+    }
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "ok",
+      "body": "F2.b0",
+      "volume": 23599.18687525271,
+      "faces": 11,
+      "edges": 20,
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "edges",
+        "body": "F2.b0",
+        "geometry": true
+      },
+      "some": {
+        "name": "E{F4:hole0.tip|F4:hole0.wall}",
+        "curve": "circle",
+        "center": [
+          40,
+          20,
+          6
+        ],
+        "radius": 4
+      },
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "feature",
+        "uid": "F5"
+      },
+      "result": {
+        "uid": "F5",
+        "name": "LeftFloorFillet",
+        "status": "ok",
+        "def": {
+          "body": "F2.b0",
+          "edges": [
+            "E{F3:hole0.tip|F3:hole0.wall}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 0,
+        "marker": 5,
+        "features": 5,
+        "bodies": 1
+      }
+    }
+  },
+  {
+    "cmd": "redo"
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "the body has no edge E{F3:hole0.tip|F3:hole0.wall}"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "suggestions only, not applied"
+    }
+  },
+  {
+    "expect": {
+      "body": "F2.b0",
+      "bodies": 1,
+      "volume": 23296.283245595885,
+      "faces": 9,
+      "edges": 18,
+      "no_edge": "E{F3:hole0.tip|F3:hole0.wall}",
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "edges",
+        "body": "F2.b0",
+        "geometry": true
+      },
+      "some": {
+        "name": "E{F4:hole0.tip|F4:hole0.wall}",
+        "curve": "circle",
+        "center": [
+          40,
+          20,
+          6
+        ],
+        "radius": 4
+      },
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "feature",
+        "uid": "F5"
+      },
+      "result": {
+        "uid": "F5",
+        "name": "LeftFloorFillet",
+        "status": "error",
+        "def": {
+          "body": "F2.b0",
+          "edges": [
+            "E{F3:hole0.tip|F3:hole0.wall}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 1,
+        "marker": 5,
+        "features": 5,
+        "bodies": 1
+      }
+    }
+  },
+  {
+    "cmd": "recompute",
+    "all": true
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "the body has no edge E{F3:hole0.tip|F3:hole0.wall}"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "suggestions only, not applied"
+    }
+  },
+  {
+    "expect": {
+      "body": "F2.b0",
+      "bodies": 1,
+      "volume": 23296.283245595885,
+      "faces": 9,
+      "edges": 18,
+      "no_edge": "E{F3:hole0.tip|F3:hole0.wall}",
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "edges",
+        "body": "F2.b0",
+        "geometry": true
+      },
+      "some": {
+        "name": "E{F4:hole0.tip|F4:hole0.wall}",
+        "curve": "circle",
+        "center": [
+          40,
+          20,
+          6
+        ],
+        "radius": 4
+      },
+      "tolerance": 1e-09
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "feature",
+        "uid": "F5"
+      },
+      "result": {
+        "uid": "F5",
+        "name": "LeftFloorFillet",
+        "status": "error",
+        "def": {
+          "body": "F2.b0",
+          "edges": [
+            "E{F3:hole0.tip|F3:hole0.wall}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "undo_depth": 1,
+        "marker": 5,
+        "features": 5,
+        "bodies": 1
+      }
+    }
+  }
+]
