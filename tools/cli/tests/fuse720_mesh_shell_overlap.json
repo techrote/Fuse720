@@ -1,0 +1,410 @@
+[
+  {
+    "comment": "SPDX-License-Identifier: MIT. Faceted solid: individually closed but crossing shells must not create an overlapping compound with summed volume. True non-overlapping stock and a nested cavity with an island remain valid."
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        -20,
+        -5
+      ],
+      "length": 40,
+      "width": 10,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        -5,
+        15
+      ],
+      "length": 10,
+      "width": 30,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "export",
+    "path": "apart.stl",
+    "bodies": [
+      "F1.b0",
+      "F2.b0"
+    ]
+  },
+  {
+    "cmd": "import_file",
+    "path": "apart.stl"
+  },
+  {
+    "expect": {
+      "body": "F3.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "mesh_convert",
+      "body": "F3.b0",
+      "tolerance": 0.01,
+      "mode": "faceted"
+    }
+  },
+  {
+    "expect": {
+      "feature": "ConvertMesh1",
+      "status": "ok",
+      "bodies": 4
+    }
+  },
+  {
+    "expect": {
+      "body": "F4.b0",
+      "volume": 7000,
+      "faces": 12,
+      "edges": 24
+    }
+  },
+  {
+    "expect": {
+      "body": "F3.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        80,
+        -5
+      ],
+      "length": 40,
+      "width": 10,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        95,
+        5
+      ],
+      "length": 10,
+      "width": 30,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "export",
+    "path": "touch.stl",
+    "bodies": [
+      "F5.b0",
+      "F6.b0"
+    ]
+  },
+  {
+    "cmd": "import_file",
+    "path": "touch.stl"
+  },
+  {
+    "expect": {
+      "body": "F7.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "mesh_convert",
+      "body": "F7.b0",
+      "tolerance": 0.01,
+      "mode": "faceted"
+    }
+  },
+  {
+    "expect": {
+      "feature": "ConvertMesh2",
+      "status": "ok",
+      "bodies": 8
+    }
+  },
+  {
+    "expect": {
+      "body": "F8.b0",
+      "volume": 7000,
+      "faces": 12,
+      "edges": 24
+    }
+  },
+  {
+    "expect": {
+      "body": "F7.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        200,
+        0
+      ],
+      "length": 40,
+      "width": 40,
+      "height": 20,
+      "operation": "new_body",
+      "symmetric": true
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        210,
+        10
+      ],
+      "length": 20,
+      "width": 20,
+      "height": 10,
+      "operation": "new_body",
+      "symmetric": true
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        215,
+        15
+      ],
+      "length": 10,
+      "width": 10,
+      "height": 6,
+      "operation": "new_body",
+      "symmetric": true
+    }
+  },
+  {
+    "cmd": "export",
+    "path": "nested.stl",
+    "bodies": [
+      "F9.b0",
+      "F10.b0",
+      "F11.b0"
+    ]
+  },
+  {
+    "cmd": "import_file",
+    "path": "nested.stl"
+  },
+  {
+    "expect": {
+      "body": "F12.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "mesh_convert",
+      "body": "F12.b0",
+      "tolerance": 0.01,
+      "mode": "faceted"
+    }
+  },
+  {
+    "expect": {
+      "feature": "ConvertMesh3",
+      "status": "ok",
+      "bodies": 13
+    }
+  },
+  {
+    "expect": {
+      "body": "F13.b0",
+      "volume": 28600,
+      "faces": 18,
+      "edges": 36
+    }
+  },
+  {
+    "expect": {
+      "body": "F12.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        380,
+        -5
+      ],
+      "length": 40,
+      "width": 10,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        395,
+        -15
+      ],
+      "length": 10,
+      "width": 30,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "export",
+    "path": "cross.stl",
+    "bodies": [
+      "F14.b0",
+      "F15.b0"
+    ]
+  },
+  {
+    "cmd": "import_file",
+    "path": "cross.stl"
+  },
+  {
+    "expect": {
+      "body": "F16.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "mesh_convert",
+      "body": "F16.b0",
+      "tolerance": 0.01,
+      "mode": "faceted"
+    }
+  },
+  {
+    "expect": {
+      "feature": "ConvertMesh4",
+      "status": "error",
+      "error_contains": "shells of the mesh overlap",
+      "bodies": 16
+    }
+  },
+  {
+    "expect": {
+      "body": "F16.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        480,
+        -5
+      ],
+      "length": 40,
+      "width": 10,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "box",
+      "plane": "xy",
+      "corner": [
+        495,
+        -15
+      ],
+      "length": 10,
+      "width": 30,
+      "height": 10,
+      "operation": "new_body"
+    }
+  },
+  {
+    "cmd": "export",
+    "path": "cross-reversed.stl",
+    "bodies": [
+      "F19.b0",
+      "F18.b0"
+    ]
+  },
+  {
+    "cmd": "import_file",
+    "path": "cross-reversed.stl"
+  },
+  {
+    "expect": {
+      "body": "F20.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  },
+  {
+    "cmd": "add_feature",
+    "def": {
+      "type": "mesh_convert",
+      "body": "F20.b0",
+      "tolerance": 0.01,
+      "mode": "faceted"
+    }
+  },
+  {
+    "expect": {
+      "feature": "ConvertMesh5",
+      "status": "error",
+      "error_contains": "shells of the mesh overlap",
+      "bodies": 19
+    }
+  },
+  {
+    "expect": {
+      "body": "F20.b0",
+      "faces": 1,
+      "edges": 0
+    }
+  }
+]
