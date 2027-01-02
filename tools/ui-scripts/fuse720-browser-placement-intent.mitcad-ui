@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# A feature row in one physical placement must not select a sibling placement.
+# The O2 body is independently selected via Ctrl and retained as a body member.
+wait-idle
+capture-undo-depth start
+click-logged '^Browser arrow Root/Bracket:1/Sketches/Sketch1 at '
+wait-log '^Browser Root/Bracket:1/Sketches/Sketch1/Extrude1 at '
+wait-idle
+mark
+click-logged '^Browser Root/Bracket:1/Sketches/Sketch1/Extrude1 at '
+wait-log '^Browser selected: Root/Bracket:1/Bodies/Bracket, Root/Bracket:1/Sketches/Sketch1/Extrude1$'
+wait-idle
+mark
+click-logged '^Browser Root/Bracket:2/Bodies/Bracket at ' left ctrl
+wait-log '^Browser selected: Root/Bracket:1/Bodies/Bracket, Root/Bracket:1/Sketches/Sketch1/Extrude1, Root/Bracket:2/Bodies/Bracket$'
+wait-idle
+mark
+context-menu-logged '^Browser Root/Bracket:1/Sketches/Sketch1/Extrude1 at ' 'Create Selection Set'
+wait-log '^Created selection set SelectionSet1: feature F2 in O1, body F2[.]b0 in O2$'
+wait-idle
+wait-log '^Renaming Root/Selection Sets/SelectionSet1$'
+key Escape
+wait-idle
+expect-undo-depth ${start} 1
+expect-model-text '{"query":"selection_sets"}' '0.members.0.feature' '^F2$'
+expect-model-text '{"query":"selection_sets"}' '0.members.0.occurrence' '^O1$'
+expect-model-text '{"query":"selection_sets"}' '0.members.1.body' '^F2[.]b0$'
+expect-model-text '{"query":"selection_sets"}' '0.members.1.occurrence' '^O2$'
+command file.save
+wait-log '^Saved ' 30

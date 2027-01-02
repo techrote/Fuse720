@@ -10,6 +10,7 @@
 
 class QAction;
 class QCheckBox;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QMenu;
@@ -95,6 +96,7 @@ private:
   QCheckBox* m_otherUnit = nullptr;  // Also show in inches|millimeters (mitcad#4288)
   QToolButton* m_toggle = nullptr; // "History (n)": folds the history
   QToolButton* m_more = nullptr;   // ⋯: Copy All, Clear
+  QLineEdit* m_filter = nullptr; // profile B, session-local history search
   QListWidget* m_list = nullptr;
   bool m_open = false; // the history unfolded
   QStringList m_logged; // the places logged last

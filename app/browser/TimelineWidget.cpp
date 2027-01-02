@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <utility>
 
@@ -31,6 +32,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -56,6 +58,9 @@
 #include "ComponentColors.hpp"
 #include "DesignFolds.hpp"
 #include "FeatureStatus.hpp"
+#include "Fuse720TimelineReview.hpp"
+#include "Fuse720DependencyReport.hpp"
+#include "../framework/Fuse720WorkspacePreferences.hpp"
 #include "MountRows.hpp"
 #include "TimelineSearch.hpp"
 #include "../framework/ChromeStyle.hpp"
@@ -1841,7 +1846,10 @@ void foldMountSets(QVector<TimelineStrip::MountSet>& sets, QVector<TimelineStrip
 } // namespace
 
 TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent)
-    : QWidget(parent), m_model(model) {
+    : TimelineWidget(model, parent, fuse720::activeWorkspaceProfile()) {}
+
+TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent, fuse720::WorkspaceProfile profile)
+    : QWidget(parent), m_model(model), m_profileB(profile == fuse720::WorkspaceProfile::B) {
   // The bar's row in a column (mitcad#2427): the History list puts the
   // search's field and the list under it.
   m_outer = new QVBoxLayout(this);
@@ -1893,6 +1901,9 @@ TimelineWidget::TimelineWidget(const CommandContext& model, QWidget* parent)
   m_filterButton->setObjectName(QStringLiteral("timelineFilterButton"));
   m_filterButton->setAutoRaise(true);
   m_filterButton->setCheckable(true);
+  if (m_profileB) {
+    m_filterButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  }
   if (floating) {
     setFlatCardButton(m_filterButton);
   }
@@ -2396,6 +2407,7 @@ bool TimelineWidget::refresh(const DocumentSnapshot& snapshot) {
     rebuild(snapshot);
     return true;
   }
+  ++m_reviewEpoch;
   m_snapshot = snapshot;
   m_guardTexts.clear();
   m_strip->takeFeatures(snapshot);
@@ -2421,6 +2433,7 @@ void TimelineWidget::rebuild(const DocumentSnapshot& snapshot) {
              m_snapshot.timelineIndex(newest) < 0) {
     follow = QStringLiteral("added");
   }
+  ++m_reviewEpoch;
   m_snapshot = snapshot;
   m_componentColorsDark = isDarkPalette(palette());
   m_guardTexts.clear();
@@ -2890,6 +2903,16 @@ void TimelineWidget::updateFilterButton() {
   // Highlighted while it hides features (mitcad#1662); the tooltip names
   // the filter and how many features it shows.
   m_filterButton->setChecked(m_hiddenCount > 0);
+  // B makes the scope visible even when every feature happens to be in it.
+  // Keep the existing icon/button/menu (and A's icon-only presentation).
+  if (m_profileB) {
+    const int visible = m_featureCount - m_hiddenCount;
+    const QString scope = m_filter.isEmpty() ? tr("All %1").arg(m_featureCount)
+                          : m_filter == kActiveFilter
+                              ? tr("Active %1/%2").arg(visible).arg(m_featureCount)
+                              : tr("Scope %1/%2").arg(visible).arg(m_featureCount);
+    m_filterButton->setText(scope);
+  }
   m_filterButton->setToolTip(m_filter.isEmpty() ? tr("Timeline Filter: all components")
                                                 : tr("Timeline Filter: %1: %2 of %3 features")
                                                       .arg(filterLabel())
@@ -2924,8 +2947,165 @@ void TimelineWidget::showFilterMenu(const QPoint& globalPosition) {
   }
   menu.addSeparator();
   add(tr("Include Subcomponents"), m_subcomponents, [this] { setFilter(m_filter, !m_subcomponents); });
+  if (m_profileB) {
+    // Count the strip's actual feature rows and scope, not its visible
+    // painted cells: folded/mounted features still appear in search.
+    fuse720::TimelineIssueCounts issues;
+    for (int i = 0; i < m_strip->count(); ++i) {
+      const auto& feature = m_strip->item(i)->feature;
+      issues.add(feature.isEntry(), feature.status == QStringLiteral("error"), feature.warned(), m_strip->filtered(i));
+    }
+    menu.addSeparator();
+    const auto review = [&](const QString& text, const char* id, bool available, bool allComponents) {
+      QAction* action = menu.addAction(text);
+      action->setObjectName(QString::fromLatin1(id));
+      action->setEnabled(available);
+      entries << text;
+      connect(action, &QAction::triggered, this, [this, allComponents] {
+        if (m_readOnly) {
+          return;
+        }
+        if (allComponents) {
+          // This is an inspection view, not a change to the next window's
+          // default, and not a model edit. The ordinary filter menu restores
+          // any desired scope.
+          setFilter(QString(), m_subcomponents, false);
+        }
+        openSearch();
+        setSearchText(timelineStatusToken(TimelineQuery::Failed) + QLatin1Char(' ') +
+                      timelineStatusToken(TimelineQuery::Warning));
+      });
+    };
+    review(tr("Find issues in current scope (%1)").arg(issues.visible()), "fuse720ReviewScope",
+           issues.canReviewScope(m_readOnly), false);
+    review(tr("Show all and find issues (%1 hidden; this window only)").arg(issues.hidden()), "fuse720ReviewAll",
+           issues.canReviewAll(m_readOnly), true);
+
+    const QStringList selected = selectedFeatures();
+    const QString uid = selected.value(0);
+    QAction* inspect = menu.addAction(tr("Inspect selected feature's dependents…"));
+    inspect->setObjectName(QStringLiteral("fuse720InspectDependents"));
+    inspect->setEnabled(fuse720::canInspectDependencies(m_profileB, m_readOnly, selected.size(),
+                                                       m_snapshot.feature(uid) != nullptr));
+    entries << inspect->text();
+    const std::uint64_t openedEpoch = m_reviewEpoch;
+    connect(inspect, &QAction::triggered, this,
+            [this, uid, openedEpoch] { inspectDependencyReadout(uid, openedEpoch); });
+  }
   qDebug().noquote() << QStringLiteral("Context menu: %1").arg(entries.join(QStringLiteral(" | ")));
   execMenu(&menu, globalPosition);
+}
+
+void TimelineWidget::inspectDependencyReadout(const QString& uid, std::uint64_t openedEpoch) {
+  // Revalidate the menu's captured UID on activation; the selection and
+  // document may have changed while the popup was running.
+  const QStringList current = selectedFeatures();
+  const DocumentSnapshot::Feature* target = m_snapshot.feature(uid);
+  if (!fuse720::sameTimelineReadEpoch(openedEpoch, m_reviewEpoch) ||
+      !fuse720::canInspectDependencies(m_profileB, m_readOnly, current.size(),
+                                       target != nullptr && current.value(0) == uid)) {
+    return;
+  }
+  const int featureCount = static_cast<int>(m_snapshot.features.size());
+  const int marker = m_snapshot.marker;
+  const QString markerLabel = marker >= 0 && marker <= featureCount
+      ? tr("Last shown marker: %1 / %2 features.").arg(marker).arg(featureCount)
+      : tr("Last shown marker: unavailable.");
+  const auto placement = [this, marker, featureCount](const DocumentSnapshot::Feature& feature) {
+    switch (fuse720::shownMarkerPlacement(feature.index, marker, featureCount)) {
+    case fuse720::ShownMarkerPlacement::Before: return tr("before shown marker");
+    case fuse720::ShownMarkerPlacement::AtOrAfter: return tr("at or after shown marker");
+    case fuse720::ShownMarkerPlacement::Unknown: return tr("shown marker placement unknown");
+    }
+    return tr("shown marker placement unknown");
+  };
+  const auto status = [this](const DocumentSnapshot::Feature& feature) {
+    // From the last rendered timeline snapshot, not a speculative rebuild.
+    if (feature.status == QStringLiteral("warning") && feature.acknowledged) {
+      return tr("warning (acknowledged)");
+    }
+    return feature.status.isEmpty() ? tr("unknown") : feature.status;
+  };
+  const QString title = tr("Feature dependents (read-only)");
+  const QString targetLabel = tr("%1 — %2 (last shown status: %3; %4)")
+                                  .arg(uid, target->name, status(*target), placement(*target));
+  const auto message = [this, title](const QString& headline, const QString& details) {
+    auto* dialog = new QMessageBox(QMessageBox::Information, title, QString(), QMessageBox::Ok, this);
+    dialog->setObjectName(QStringLiteral("fuse720DependencyReadout"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setText(headline);
+    if (!details.isEmpty()) {
+      dialog->setDetailedText(details);
+    }
+    openDialog(dialog);
+  };
+
+  QJsonObject answer;
+  try {
+    answer = m_model.queryObject({{QStringLiteral("query"), QStringLiteral("dependents")},
+                                  {QStringLiteral("uid"), uid}});
+  } catch (const std::exception& e) {
+    if (!fuse720::sameTimelineReadEpoch(openedEpoch, m_reviewEpoch)) {
+      return;
+    }
+    message(tr("%1\nDependency read unavailable; no model change was made.").arg(targetLabel),
+            mitcad::modelMessage(e.what()));
+    return;
+  }
+  if (!fuse720::sameTimelineReadEpoch(openedEpoch, m_reviewEpoch)) {
+    return; // Avoid combining a response with a different rendered snapshot.
+  }
+  const QJsonValue rows = answer.value(QStringLiteral("dependents"));
+  const QJsonValue cam = answer.value(QStringLiteral("cam"));
+  fuse720::DependencyReadIds ids(uid.toStdString());
+  QStringList lines;
+  bool valid = rows.isArray() && (cam.isUndefined() || cam.isArray());
+  if (valid) {
+    for (const QJsonValue& value : rows.toArray()) {
+      const QJsonObject dependent = value.toObject();
+      const QJsonValue id = dependent.value(QStringLiteral("uid"));
+      const QJsonValue name = dependent.value(QStringLiteral("name"));
+      if (!value.isObject() || !id.isString() || (!name.isString() && !name.isNull()) ||
+          !ids.add(id.toString().toStdString())) {
+        valid = false;
+        break;
+      }
+      const QString dependentUid = id.toString();
+      const DocumentSnapshot::Feature* feature = m_snapshot.feature(dependentUid);
+      const QString displayStatus = feature == nullptr
+          ? tr("not in last timeline snapshot")
+          : tr("%1; %2").arg(status(*feature), placement(*feature));
+      // Names and IDs are the model's response; do not infer a dependency
+      // from a name, a UI row, the current filter, or the rendered geometry.
+      lines << tr("%1 — %2 (last shown status: %3)")
+                   .arg(dependentUid, name.toString(tr("unnamed feature")), displayStatus);
+    }
+  }
+  // CAM entries are not feature IDs; only count well-formed informational
+  // records. An invalid auxiliary field is not silently presented as zero.
+  for (const QJsonValue& value : cam.toArray()) {
+    const QJsonObject entry = value.toObject();
+    if (!value.isObject() ||
+        !(entry.contains(QStringLiteral("cam_nest")) || entry.contains(QStringLiteral("cam_setup")) ||
+          entry.contains(QStringLiteral("cam_operation")))) {
+      valid = false;
+      break;
+    }
+  }
+  if (!valid || !ids.valid()) {
+    message(tr("%1\nDependency read unavailable; the model returned an incomplete or invalid answer.").arg(targetLabel),
+            QString());
+    return;
+  }
+  const int camCount = static_cast<int>(cam.toArray().size());
+  const QString summary =
+      tr("%1\n%2 dependent feature IDs; %3 other model-reported CAM users (informational only).\n%4\n"
+         "This is a dependency read, not a geometry preview, repair check, or predicted edit outcome. "
+         "Statuses and marker placement are from the last shown timeline, not a current model revision. No model changes. "
+         "The report list shows the model-reported feature IDs. Its filter affects only this report.")
+          .arg(targetLabel).arg(lines.size()).arg(camCount).arg(markerLabel);
+  openDialog(fuse720::dependencyReport(this, title, summary, lines));
 }
 
 void TimelineWidget::setGroupCollapsed(const QString& name, bool collapsed) {

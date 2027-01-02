@@ -27,10 +27,12 @@
 // meets itself at) is measured between its two sides; a free edge (one
 // face) has no class. The body is not modified.
 
+#include <array>
 #include <string>
 #include <vector>
 
 #include <gp_Pnt.hxx>
+#include <gp_Circ.hxx>
 
 #include "mitcad/geometry/shape.hpp"
 
@@ -95,5 +97,22 @@ std::vector<EdgeContinuity> edge_continuity(const Shape& body, const std::vector
 // The class of measured values within the tolerances (Unmeasured for a
 // free edge's, or without samples).
 ContinuityClass continuity_class(const EdgeContinuity& measured, const ContinuityTolerances& tolerances);
+
+// Conservative read-only candidate validation for a named circular rim.
+// Caller must first bind the correct owning body; no document search or repair.
+// All selected edges must circle the explicit reference center, radius, plane
+// and have the requested singleton incident face provenance. False is unresolved.
+bool is_complete_circular_rim(const Shape& body, const std::vector<int>& edges, const gp_Circ& reference,
+                              const std::array<std::string, 2>& incident_names, double linear_tolerance = 1e-6,
+                              double angular_tolerance = 1e-8);
+
+// Resolve a full circular interface on the already-bound immutable body. Both
+// exact face names must denote distinct single native faces, each with a sole
+// name. Collect ALL shared native edges (not a nearest/subset guess), and
+// return them in index order only when the entire analytic rim validates.
+// Empty means unresolved. Indices are local to this exact shape revision.
+std::vector<int> find_complete_named_circular_rim(
+    const Shape& body, const gp_Circ& reference, const std::array<std::string, 2>& incident_names,
+    double linear_tolerance = 1e-6, double angular_tolerance = 1e-8);
 
 } // namespace mitcad::geometry

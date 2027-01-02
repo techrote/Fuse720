@@ -197,6 +197,7 @@ pub use selectable::Unselectable;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -2783,12 +2784,23 @@ pub struct Step {
 /// than being copied into the checkpoint.
 struct CommandCheckpoint {
     token: String,
+    // A value checkpoint is owned by the actual runtime Document, not a
+    // matching definition, revision or cache-sharing fork.
+    owner: Arc<()>,
     pub state: DocState,
     pub revision: u64,
     saved_revision: Option<u64>,
+    // Identity of the saved-state observation as of this checkpoint. A
+    // completed save after it cannot be undone by restoring application state.
+    save_observation: Arc<()>,
     pub undo: Vec<Step>,
     redo: Vec<Step>,
+    undo_merged: Option<(usize, String)>,
+    // Pending deletion bookkeeping is part of the history transaction.
+    freed_params: BTreeMap<ParamId, FeatureUid>,
     pose_history: pose_history::PoseHistory,
+    // A temporarily rolled-back marker also remembers its side of entries.
+    marker_side: Option<timeline_entries::MarkerSide>,
 }
 
 /// Where a command of several steps started ([`Document::command_start`]):
@@ -2806,6 +2818,10 @@ pub struct Document<K: Kernel> {
     /// The revision last marked saved; None while the document matches no
     /// saved file.
     saved_revision: Option<u64>,
+    /// Runtime identity renewed whenever the document is explicitly marked
+    /// saved. Checkpoints retain the old identity, without an overflow-prone
+    /// counter or a persistent format change.
+    save_observation: Arc<()>,
     /// The revision opening the design left it at when its linked designs'
     /// names replaced some of a file that recorded none (mitcad#7823,
     /// [`Document::mark_opened`]); None once saved.
@@ -2823,7 +2839,9 @@ pub struct Document<K: Kernel> {
     /// rolled it back (mitcad#6671), taken again when it comes back.
     pub(crate) marker_side: Option<timeline_entries::MarkerSide>,
     command_checkpoint: Option<CommandCheckpoint>,
-    next_command_token: u64,
+    // Unlike save observations, this identity never changes during the
+    // document's lifetime and is not inherited by its forks.
+    checkpoint_owner: Arc<()>,
     pub cache: Cache<K::Shape>,
     pub result: Recomputed<K::Shape>,
     /// Recomputes so far, so callers can tell whether a command recomputed;
@@ -3080,6 +3098,7 @@ impl<K: Kernel> Document<K> {
             revision: 0,
             next_revision: 1,
             saved_revision: None,
+            save_observation: Arc::new(()),
             opened_renamed: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3087,7 +3106,7 @@ impl<K: Kernel> Document<K> {
             undo_merged: None,
             marker_side: None,
             command_checkpoint: None,
-            next_command_token: 1,
+            checkpoint_owner: Arc::new(()),
             cache,
             result: Recomputed::default(),
             recomputes: 0,
@@ -3429,6 +3448,9 @@ impl<K: Kernel> Document<K> {
         let mut result = recompute(&self.kernel, &self.state, &mut fresh, monitor)?;
         fresh.store = self.cache.store.take();
         self.cache = fresh;
+        // A fresh result invalidates previews of the prior evaluation,
+        // even when no measured value changed and there is no undo step.
+        self.clear_preview();
         // The fresh cache has none of a sketch edit's held results
         // (mitcad#4952): they would only take memory.
         self.release_held_results();
@@ -3803,6 +3825,7 @@ impl<K: Kernel> Document<K> {
             revision: self.revision,
             next_revision: self.next_revision,
             saved_revision: self.saved_revision,
+            save_observation: self.save_observation.clone(),
             opened_renamed: self.opened_renamed,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3810,7 +3833,7 @@ impl<K: Kernel> Document<K> {
             undo_merged: None,
             marker_side: self.marker_side.clone(),
             command_checkpoint: None,
-            next_command_token: 1,
+            checkpoint_owner: Arc::new(()),
             cache: self.cache.fork(),
             result: self.result.fork(),
             recomputes: self.recomputes,
@@ -7283,11 +7306,14 @@ impl<K: Kernel> Document<K> {
         if self.command_checkpoint.is_some() {
             return Err(invalid("a command checkpoint is already active"));
         }
-        let token = format!("command:{}", self.next_command_token);
-        self.next_command_token = self
-            .next_command_token
-            .checked_add(1)
-            .ok_or_else(|| invalid("command checkpoint tokens are exhausted"))?;
+        // The asynchronous frontend transports the token separately from
+        // the document. A per-document counter aliases simultaneous commands
+        // in independent documents (and fresh forks).
+        static NEXT_COMMAND_TOKEN: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT_COMMAND_TOKEN
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| invalid("command checkpoint tokens are exhausted"))?;
+        let token = format!("command:{number}");
         self.command_checkpoint = Some(self.checkpoint(token.clone()));
         Ok(token)
     }
@@ -7295,12 +7321,17 @@ impl<K: Kernel> Document<K> {
     fn checkpoint(&self, token: String) -> CommandCheckpoint {
         CommandCheckpoint {
             token,
+            owner: self.checkpoint_owner.clone(),
             state: self.state.clone(),
             revision: self.revision,
             saved_revision: self.saved_revision,
+            save_observation: self.save_observation.clone(),
             undo: self.undo.clone(),
             redo: self.redo.clone(),
+            undo_merged: self.undo_merged.clone(),
+            freed_params: self.freed_params.clone(),
             pose_history: self.pose_history.clone(),
+            marker_side: self.marker_side.clone(),
         }
     }
 
@@ -7322,11 +7353,20 @@ impl<K: Kernel> Document<K> {
             .expect("retained checkpoint");
         let before = std::mem::replace(&mut self.state, state);
         self.revision = checkpoint.revision;
-        self.saved_revision = checkpoint.saved_revision;
+        // A save performed while this command was open survives its restore:
+        // the old geometry is now dirty if the saved file has a newer state.
+        // With no such save, the checkpoint's original saved-state semantics
+        // still apply, including nonpersistent pose updates and invalidation.
+        if Arc::ptr_eq(&self.save_observation, &checkpoint.save_observation) {
+            self.saved_revision = checkpoint.saved_revision;
+        }
         self.undo = checkpoint.undo.clone();
         self.redo = checkpoint.redo.clone();
+        self.undo_merged = checkpoint.undo_merged.clone();
+        self.freed_params = checkpoint.freed_params.clone();
         self.pose_history
             .go_back_to(checkpoint.pose_history.clone());
+        self.marker_side = checkpoint.marker_side.clone();
         self.keep_saved_numbers();
         self.clear_preview();
         self.take_results_gone_back(result, &before);
@@ -7431,6 +7471,14 @@ impl<K: Kernel> Document<K> {
     /// without it (its results are in the cache).
     pub fn back_to_start(&mut self, start: CommandStart) -> Result<(), ModelError> {
         let CommandStart(start) = start;
+        // Refuse before compute, history changes or library-file rollback.
+        // A fork may share geometry and saved observations but not ownership
+        // of another instance's command.
+        if !Arc::ptr_eq(&self.checkpoint_owner, &start.owner) {
+            return Err(invalid(
+                "the command checkpoint belongs to another document",
+            ));
+        }
         let result = match self.results_to_go_back(&start.state) {
             Err(ModelError::Cancelled) => {
                 let monitor = self.monitor.take();
@@ -7449,10 +7497,16 @@ impl<K: Kernel> Document<K> {
         }
         let before = std::mem::replace(&mut self.state, start.state);
         self.revision = start.revision;
-        self.saved_revision = start.saved_revision;
+        if Arc::ptr_eq(&self.save_observation, &start.save_observation) {
+            self.saved_revision = start.saved_revision;
+        }
         self.undo = start.undo;
         self.redo = start.redo;
+        self.undo_merged = start.undo_merged;
+        self.freed_params = start.freed_params;
         self.pose_history.go_back_to(start.pose_history);
+        self.marker_side = start.marker_side;
+        self.keep_saved_numbers();
         self.clear_preview();
         self.take_results_gone_back(result, &before);
         Ok(())
@@ -7519,7 +7573,6 @@ impl<K: Kernel> Document<K> {
     /// Takes the last undo (or redo) step: computes its state, then makes
     /// it the state and the current state a step on the other stack.
     fn step(&mut self, back: bool) -> Result<Option<String>, ModelError> {
-        self.freed_params.clear();
         let from = if back { &mut self.undo } else { &mut self.redo };
         let Some(mut step) = from.pop() else {
             return Ok(None);
@@ -7566,6 +7619,9 @@ impl<K: Kernel> Document<K> {
             from.push(step);
             return Err(error);
         }
+        // Only an actual history move ends the consecutive deletions.
+        // An empty or refused move leaves their bookkeeping intact.
+        self.freed_params.clear();
         let label = step.label.clone();
         let current = self.restore(step);
         // The marker is where the step had it, on its side (mitcad#6671).
@@ -7734,6 +7790,7 @@ impl<K: Kernel> Document<K> {
     /// Marks the definition state as the one in the design file, after
     /// saving or opening it; no undo step.
     pub fn mark_saved(&mut self) {
+        self.save_observation = Arc::new(());
         self.saved_revision = Some(self.revision);
         self.opened_renamed = None;
         self.note_saved_numbers(&self.state);
@@ -7863,6 +7920,10 @@ impl<K: Kernel> Document<K> {
         self.preview_add_to(def, name, None)
     }
 
+    /// Rejected preflight drops the previous preview and its preview-only
+    /// tools, not the document's committed result or the reusable result cache.
+    /// A successful preflight retains those tools for repeated valid previews.
+    ///
     /// Evaluates a feature added to a component (the active one when None)
     /// without committing it, as [`Document::add_feature_to`] would add it
     /// (mitcad#1856: a joint made in the component that holds its picks,
@@ -7876,12 +7937,15 @@ impl<K: Kernel> Document<K> {
         // A component named is checked as add_feature_to checks it.
         let component = match component {
             Some(component) => {
-                self.state.editable(component)?;
+                self.state
+                    .editable(component)
+                    .inspect_err(|_| self.clear_preview())?;
                 component
             }
             None => self.state.assembly.active,
         };
-        self.check_profiles(def)?;
+        self.check_profiles(def)
+            .inspect_err(|_| self.clear_preview())?;
         let beside = self.component_parent_beside(component);
         // Which areas make a body or a component of each (mitcad#7513).
         let numbered = self.with_area_numbers(def, None, component);
@@ -7890,7 +7954,9 @@ impl<K: Kernel> Document<K> {
         let grouped = self.with_group_placements(def, None);
         let def = grouped.as_ref();
         let mut state = self.state_to_edit();
-        let added = state.add_feature_in(def, name, component)?;
+        let added = state
+            .add_feature_in(def, name, component)
+            .inspect_err(|_| self.clear_preview())?;
         state.place_made_beside(added.uid, &[], beside);
         self.preview_state(state, added.uid)
     }
@@ -7911,7 +7977,9 @@ impl<K: Kernel> Document<K> {
     ) -> Result<(PreviewReport, Option<usize>), ModelError> {
         let component = match component {
             Some(component) => {
-                self.state.editable(component)?;
+                self.state
+                    .editable(component)
+                    .inspect_err(|_| self.clear_preview())?;
                 component
             }
             None => self.state.assembly.active,
@@ -7920,10 +7988,12 @@ impl<K: Kernel> Document<K> {
         let mut state = self.state_to_edit();
         let mut uids = Vec::with_capacity(more.len() + 1);
         for (index, def) in std::iter::once(def).chain(more).enumerate() {
-            self.check_profiles(def)?;
+            self.check_profiles(def)
+                .inspect_err(|_| self.clear_preview())?;
             let grouped = self.with_group_placements(def, None);
-            let added =
-                state.add_feature_in(grouped.as_ref(), name.filter(|_| index == 0), component)?;
+            let added = state
+                .add_feature_in(grouped.as_ref(), name.filter(|_| index == 0), component)
+                .inspect_err(|_| self.clear_preview())?;
             state.place_made_beside(added.uid, &[], beside);
             uids.push(added.uid);
         }
@@ -7994,7 +8064,8 @@ impl<K: Kernel> Document<K> {
         def: &FeatureDef<ValueInput>,
         through: Option<usize>,
     ) -> Result<PreviewReport, ModelError> {
-        self.check_profiles(def)?;
+        self.check_profiles(def)
+            .inspect_err(|_| self.clear_preview())?;
         let (made, beside) = self.made_and_beside(uid);
         // Which areas make a body or a component of each (mitcad#7513).
         let active = self.state.assembly.active;
@@ -8005,7 +8076,9 @@ impl<K: Kernel> Document<K> {
         let def = grouped.as_ref();
         let mut state = self.state.clone();
         self.settle_body_directions(&mut state);
-        let (_, kept) = state.edit_feature_keeping(uid, def)?;
+        let (_, kept) = state
+            .edit_feature_keeping(uid, def)
+            .inspect_err(|_| self.clear_preview())?;
         state.place_made_beside(uid, &made, beside);
         // An editor shows the model as the feature finds it, the marker
         // just before the feature: the edit is computed there as a feature

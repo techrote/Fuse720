@@ -1,0 +1,137 @@
+[
+  {
+    "comment": "Independent native reopen oracle for broken shared enclosure width; never apply to the owner design."
+  },
+  {
+    "expect": {
+      "feature": "F1",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F2",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F3",
+      "status": "error",
+      "error_contains": "shell failed"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F4",
+      "status": "error",
+      "error_contains": "the body has no face F3:offset_cap"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F5",
+      "status": "error",
+      "error_contains": "the body has no face F3:offset_cap"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F6",
+      "status": "error",
+      "error_contains": "the body has no face F3:offset_cap"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F7",
+      "status": "error",
+      "error_contains": "the body has no face F3:offset_cap"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F8",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F9",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F10",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F11",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F12",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F13",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F14",
+      "status": "ok"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "error",
+      "error_contains": "BaseShell failed"
+    }
+  },
+  {
+    "expect": {
+      "body": "F2.b0",
+      "bodies": 2,
+      "volume": 18240,
+      "faces": 6,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "body": "F10.b0",
+      "bodies": 2,
+      "volume": 5370.24167991836,
+      "faces": 18,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Width",
+      "value": 15
+    }
+  },
+  {
+    "expect": {
+      "parameter": "Length",
+      "value": 76
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d50",
+      "value": 1.2
+    }
+  }
+]

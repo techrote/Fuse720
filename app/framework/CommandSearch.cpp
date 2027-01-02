@@ -45,6 +45,8 @@
 #include "CommandSearchPlace.hpp"
 #include "CommandSearchRank.hpp"
 #include "Diagnostics.hpp"
+#include "Fuse720RunnableCommandSearch.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "Dialogs.hpp"
 #include "Icons.hpp"
 #include "Language.hpp"
@@ -242,6 +244,14 @@ CommandSearch::CommandSearch(CommandRegistry& registry, QWidget* parent)
   // Above the grids and the field, the layout's first row.
   layout->insertWidget(0, m_header);
   layout->addWidget(m_edit);
+  m_runnableOnly = fuse720::makeRunnableSearchControl(fuse720::activeWorkspaceProfile(), this);
+  if (m_runnableOnly) {
+    layout->addWidget(m_runnableOnly);
+    connect(m_runnableOnly, &QCheckBox::toggled, this, [this] {
+      fill(m_edit->text());
+      m_edit->setFocus();
+    });
+  }
   layout->addWidget(m_note);
   layout->addWidget(m_list);
   // The keys' order: the field, then Pinned, then Recent and its order.
@@ -972,6 +982,7 @@ void CommandSearch::open(const QPoint& globalCenter, bool recent) {
   m_edit->setAccessibleName(accessibleName());
   // The handle and Keep visible are Recent Commands' (mitcad#3849).
   m_header->setVisible(recent);
+  fuse720::prepareRunnableSearch(m_runnableOnly, recent);
   // The list is filled below, once.
   m_opening = true;
   m_edit->clear();
@@ -1110,8 +1121,10 @@ void CommandSearch::fill(const QString& rawText) {
     candidates.push_back(std::move(candidate));
   }
   // Among equal matches the commands run last first (mitcad#1690).
-  const search::Listing listing = m_recent ? search::listRecent(candidates, text, used, search::recentCommands())
-                                           : search::list(candidates, text, search::recentCommands());
+  const search::Listing stock = m_recent ? search::listRecent(candidates, text, used, search::recentCommands())
+                                         : search::list(candidates, text, search::recentCommands());
+  const bool onlyRunnable = fuse720::usesRunnableSearch(m_runnableOnly, m_recent);
+  const search::Listing listing = fuse720::runnableSearchListing(stock, candidates, onlyRunnable);
   m_list->clear();
   if (!listing.hint.isEmpty()) {
     // A row of its own above the commands that wait for the mode
@@ -1154,6 +1167,8 @@ void CommandSearch::fill(const QString& rawText) {
   if (listing.current >= 0) {
     const int row = listing.current + (listing.hint.isEmpty() ? 0 : 1);
     m_list->setCurrentItem(m_list->topLevelItem(row));
+  } else if (onlyRunnable) {
+    m_list->setCurrentItem(nullptr);
   }
   // The listed names whole, the places elided in what is left (mitcad#4112).
   fitColumns();
@@ -1172,6 +1187,14 @@ void CommandSearch::choose() {
     return;
   }
   const QString id = item->data(0, Qt::UserRole).toString();
+  if (fuse720::usesRunnableSearch(m_runnableOnly, m_recent)) {
+    QAction* action = m_registry.action(id);
+    if (!action || !action->isEnabled() || commandUnavailable(action)) {
+      fill(m_edit->text());
+      m_list->setCurrentItem(nullptr);
+      return;
+    }
+  }
   if (m_recent && m_keepVisible) {
     // Kept visible (mitcad#3849): the row may be older than the design's
     // state; a command that cannot run now is shown so and not started.

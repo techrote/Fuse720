@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "HybridAssembly.hpp"
+#include "Fuse720MoveTargetSearch.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "ModelMessages.hpp"
 
 #include <exception>
@@ -60,6 +62,20 @@ public:
     layout->addWidget(m_transfer);
     m_targetLabel = new QLabel;
     layout->addWidget(m_targetLabel);
+    // The body/feature move and the occurrence reparent dialogs share the
+    // B presentation-only search. It does not choose a model destination.
+    if (fuse720::moveTargetSearchEnabled(fuse720::activeWorkspaceProfile())) {
+      m_targetSearch = new fuse720::MoveTargetSearchEdit(this);
+      m_targetSearch->setObjectName(QStringLiteral("moveComponentTargetSearch"));
+      m_targetSearch->setPlaceholderText(tr("Find component by name or path"));
+      m_targetSearch->setAccessibleName(tr("Find destination or parent component"));
+      m_targetSearch->setClearButtonEnabled(true);
+      layout->addWidget(m_targetSearch);
+      m_targetMatches = new QLabel(this);
+      m_targetMatches->setObjectName(QStringLiteral("moveComponentTargetMatches"));
+      m_targetMatches->setWordWrap(true);
+      layout->addWidget(m_targetMatches);
+    }
     m_targets = new QTreeWidget;
     panel::setCompactIndentation(m_targets, panel::Indent::Tree);
     m_targets->setObjectName(QStringLiteral("moveDestinations"));
@@ -146,6 +162,13 @@ public:
       }
     }
     connect(m_targets, &QTreeWidget::currentItemChanged, this, [this] { refresh(); });
+    if (m_targetSearch != nullptr) {
+      connect(m_targetSearch, &QLineEdit::textChanged, this, [this] {
+        if (filterTargets())
+          refresh(); // a hidden old target is no longer the active plan
+      });
+      filterTargets(); // initial totals, retaining an explicit Browser drop
+    }
     connect(m_create, &QRadioButton::toggled, this, [this] { refresh(); });
     connect(m_name, &QLineEdit::textChanged, this, [this] { refresh(); });
     connect(m_together, &QCheckBox::toggled, this, [this] { refresh(); });
@@ -157,6 +180,17 @@ public:
   }
 
 private:
+  bool filterTargets() {
+    // No explanatory child rows in this dialog, unlike MoveOccurrence.
+    // The unused role is reserved only for the shared filter's exclusion.
+    constexpr int reasonRole = Qt::UserRole + 1;
+    const auto result = fuse720::filterMoveTargets(*m_targets, m_targetSearch->text(), reasonRole);
+    m_targetMatches->setText(result.matches == 0
+                                 ? tr("No matching components (%1 total).").arg(result.total)
+                                 : tr("%1 matching components of %2").arg(result.matches).arg(result.total));
+    return result.selectionChanged;
+  }
+
   // A selection of bodies only (a body's row): they can also move alone.
   bool bodiesOnly() const {
     return !m_selection.value(QStringLiteral("bodies")).toArray().isEmpty() &&
@@ -438,6 +472,8 @@ private:
   QRadioButton* m_create = nullptr;
   QTreeWidget* m_targets = nullptr;
   QLabel* m_targetLabel = nullptr;
+  QLineEdit* m_targetSearch = nullptr;
+  QLabel* m_targetMatches = nullptr;
   QLabel* m_nameLabel = nullptr;
   QLineEdit* m_name = nullptr;
   QPlainTextEdit* m_details = nullptr;

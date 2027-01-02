@@ -256,6 +256,44 @@ impl<K: Kernel> Evaluate<K> for MeshConvertDef {
     }
 }
 
+// The boundary builder can accept individually valid solids in a compound
+// even when their material overlaps. Faceted conversion promises disjoint
+// stock, not a silent union or a double-counted volume. Keep the native
+// interference check local to this feature, after cavity assignment and
+// validation: a cavity and material fully inside it are not an overlap.
+fn check_faceted_stock<K: Kernel>(
+    kernel: &K,
+    solid: &K::Shape,
+    expected: usize,
+) -> Result<(), String> {
+    if expected <= 1 {
+        return Ok(());
+    }
+    let pieces = kernel
+        .solids(solid)
+        .map_err(|e| format!("the faceted solid's separate solids: {e}"))?;
+    if pieces.len() != expected {
+        return Err(format!(
+            "the faceted solid has {} separate solids, not the mesh's {expected}; no geometry was converted",
+            pieces.len()
+        ));
+    }
+    // Use the existing native interference resolution (mm3). Touching
+    // surfaces are not interfering material. An uncomputed pair is an
+    // error, never confirmation of no overlap.
+    let refs: Vec<&K::Shape> = pieces.iter().collect();
+    let overlaps = kernel
+        .interferences(&refs, 1e-6)
+        .map_err(|e| format!("the faceted solid's overlap could not be checked: {e}; no geometry was converted"))?;
+    if let Some(overlap) = overlaps.first() {
+        return Err(format!(
+            "shells of the mesh overlap by {} mm3; Faceted solid needs separate solids without overlapping material; no geometry was converted",
+            overlap.volume
+        ));
+    }
+    Ok(())
+}
+
 /// Faceted solid: the mesh's planar faces built by the kernel as a new
 /// body, its faces named `<feature>:import(<n>)`; refused unless every
 /// shell became a solid of every face with the mesh's volume (within the
@@ -298,6 +336,8 @@ fn faceted_output<K: Kernel>(
             return Err(FeatureError::new(message).with_detail(detail).text());
         }
     }
+    let expected = faceted.boundary.shells.len() - faceted.boundary.cavities.len();
+    check_faceted_stock(ctx.kernel, &solid, expected)?;
     // The kernel's solid holds the mesh's volume (a kernel that does not
     // measure is trusted).
     if let Ok(properties) = ctx.kernel.mass_properties(&solid) {

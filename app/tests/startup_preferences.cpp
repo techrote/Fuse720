@@ -11,6 +11,10 @@
 #include <cstdio>
 #include <vector>
 
+#include <QDir>
+#include <QSettings>
+#include <QTemporaryDir>
+
 namespace {
 
 int failures = 0;
@@ -52,14 +56,16 @@ void differingTests() {
   all.textSize = 90;
   all.interfaceSize = 150;
   all.language = QStringLiteral("fi");
+  all.workspaceProfile = mitcad::fuse720::WorkspaceProfile::B;
   const std::vector<StartupPreference> differing = mitcad::differingStartupPreferences(run, all);
-  const std::vector<StartupPreference> order = {StartupPreference::Language, StartupPreference::InterfaceSize,
+  const std::vector<StartupPreference> order = {StartupPreference::Language, StartupPreference::WorkspaceProfile,
+                                                StartupPreference::InterfaceSize,
                                                 StartupPreference::TextSize,  StartupPreference::IconSize,
                                                 StartupPreference::PanelIconSize, StartupPreference::Font,
                                                 StartupPreference::Layout};
   CHECK(differing == order);
   CHECK(mitcad::startupPreferenceIds(differing) ==
-        QStringLiteral("language, interface size, text size, icon size, command panel icon size, font, layout"));
+        QStringLiteral("language, workspace profile, interface size, text size, icon size, command panel icon size, font, layout"));
 
   // The layout only where both have one (the native macOS frontend has
   // none to choose).
@@ -120,10 +126,53 @@ void restartTests() {
   font.fontFamily = QStringLiteral("DejaVu Sans");
   CHECK(mitcad::startupRestartWanted(run, run, font));
 
+  // A profile change uses the same safe restart path and can be reverted.
+  StartupPreferences alternate = run;
+  alternate.workspaceProfile = mitcad::fuse720::WorkspaceProfile::B;
+  CHECK(mitcad::startupRestartWanted(run, run, alternate));
+  CHECK(!mitcad::startupRestartWanted(run, alternate, run));
+  CHECK(!mitcad::startupRestartWanted(alternate, alternate, alternate));
+
   // A run started at 150 % by the setting: 150 % chosen again is no change
   // for it, 100 % is.
   CHECK(!mitcad::startupRestartWanted(larger, run, larger));
   CHECK(mitcad::startupRestartWanted(larger, larger, run));
+}
+
+void profileSettingsTests() {
+  using namespace mitcad::fuse720;
+  QTemporaryDir folder;
+  CHECK(folder.isValid());
+  if (!folder.isValid()) {
+    return;
+  }
+  const QString file = QDir(folder.path()).filePath(QStringLiteral("profiles.ini"));
+  const QString keyA = QString::fromLatin1(layoutSettingsKey(WorkspaceProfile::A));
+  const QString keyB = QString::fromLatin1(layoutSettingsKey(WorkspaceProfile::B));
+  const QString pinA = QString::fromLatin1(legacyPinsGroup(WorkspaceProfile::A)) + QStringLiteral("/SOLID");
+  const QString pinB = QString::fromLatin1(legacyPinsGroup(WorkspaceProfile::B)) + QStringLiteral("/SOLID");
+  {
+    QSettings settings(file, QSettings::IniFormat);
+    CHECK(savedWorkspaceProfile(settings) == WorkspaceProfile::A);
+    settings.setValue(keyA, QStringLiteral("layout-A"));
+    settings.setValue(keyB, QStringLiteral("layout-B"));
+    settings.setValue(pinA, QStringLiteral("pin-A"));
+    settings.setValue(pinB, QStringLiteral("pin-B"));
+    saveWorkspaceProfile(settings, WorkspaceProfile::B);
+    settings.sync();
+    CHECK(settings.status() == QSettings::NoError);
+  }
+  {
+    QSettings settings(file, QSettings::IniFormat);
+    CHECK(savedWorkspaceProfile(settings) == WorkspaceProfile::B);
+    saveWorkspaceProfile(settings, WorkspaceProfile::A);
+    CHECK(settings.value(keyA).toString() == QStringLiteral("layout-A"));
+    CHECK(settings.value(keyB).toString() == QStringLiteral("layout-B"));
+    CHECK(settings.value(pinA).toString() == QStringLiteral("pin-A"));
+    CHECK(settings.value(pinB).toString() == QStringLiteral("pin-B"));
+    settings.setValue(QString::fromLatin1(workspaceProfileSettingsKey), QStringLiteral("C"));
+    CHECK(savedWorkspaceProfile(settings) == WorkspaceProfile::A);
+  }
 }
 
 } // namespace
@@ -131,6 +180,7 @@ void restartTests() {
 int startupPreferencesTests() {
   differingTests();
   restartTests();
+  profileSettingsTests();
   return failures;
 }
 MITCAD_UNIT_TEST(startupPreferencesTests);

@@ -1,0 +1,132 @@
+[
+  {
+    "comment": "Create a disposable genuine kernel-failed F15 from the original shared enclosure, preserving independent lid; do not use an owner design."
+  },
+  {
+    "cmd": "edit_feature",
+    "uid": "F15",
+    "def": {
+      "body": "F2.b0",
+      "edges": [
+        "E{F2:side(c1[c4,c2])|F3:offset_cap(F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}))}"
+      ],
+      "narrow_face_ride": "middle_line",
+      "radius": "d50 = 80 mm",
+      "type": "fillet"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F1"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F2"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F3"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F4"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F5"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F6"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F7"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F8"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F9"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F10"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F11"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F12"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F13"
+    }
+  },
+  {
+    "expect": {
+      "status": "ok",
+      "feature": "F14"
+    }
+  },
+  {
+    "expect": {
+      "feature": "F15",
+      "status": "error",
+      "error_contains": "is wider than face F2:side"
+    }
+  },
+  {
+    "expect": {
+      "bodies": 2,
+      "body": "F2.b0",
+      "volume": 61072.51639199555,
+      "faces": 19,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "body": "F10.b0",
+      "volume": 42230.24167991836,
+      "faces": 18,
+      "tolerance": 1e-05
+    }
+  },
+  {
+    "expect": {
+      "parameter": "d50",
+      "value": 80
+    }
+  }
+]

@@ -292,7 +292,14 @@ std::vector<ShapePtr> split_body(const std::string& feature, const Shape& body, 
     namer.finish();
     std::vector<detail::FaceNamer::Piece> pieces = namer.pieces();
     trace.named();
-    if (pieces.size() < 2) {
+    // A disconnected compound already contains several solids. Merely
+    // rediscovering its members (including a cutter lying in their gap or
+    // touching an exterior face) is not a successful Split Body.
+    std::size_t inputSolids = 0;
+    for (TopExp_Explorer it(body.occt(), TopAbs_SOLID); it.More(); it.Next()) {
+      ++inputSolids;
+    }
+    if (pieces.size() < 2 || pieces.size() <= inputSolids) {
       throw std::invalid_argument("the splitting tool does not divide the body");
     }
     if (cutter.normal) {

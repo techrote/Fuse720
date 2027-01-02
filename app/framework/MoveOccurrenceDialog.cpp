@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "MoveOccurrenceDialog.hpp"
+#include "Fuse720MoveTargetSearch.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "ModelMessages.hpp"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLabel>
+#include <QLineEdit>
 #include <QList>
 #include <QPalette>
 #include <QPlainTextEdit>
@@ -60,6 +63,18 @@ public:
     layout->addWidget(m_wholeGroup);
     auto* targetLabel = new QLabel(tr("New &parent:"));
     layout->addWidget(targetLabel);
+    if (fuse720::moveTargetSearchEnabled(fuse720::activeWorkspaceProfile())) {
+      m_targetSearch = new fuse720::MoveTargetSearchEdit(this);
+      m_targetSearch->setObjectName(QStringLiteral("moveOccurrenceTargetSearch"));
+      m_targetSearch->setPlaceholderText(tr("Find component by name or path"));
+      m_targetSearch->setAccessibleName(tr("Find destination component"));
+      m_targetSearch->setClearButtonEnabled(true);
+      layout->addWidget(m_targetSearch);
+      m_targetMatches = new QLabel(this);
+      m_targetMatches->setObjectName(QStringLiteral("moveOccurrenceTargetMatches"));
+      m_targetMatches->setWordWrap(true);
+      layout->addWidget(m_targetMatches);
+    }
     m_targets = new QTreeWidget;
     panel::setCompactIndentation(m_targets, panel::Indent::Tree);
     m_targets->setObjectName(QStringLiteral("moveOccurrenceDestinations"));
@@ -107,6 +122,12 @@ public:
     }
     build();
     connect(m_targets, &QTreeWidget::currentItemChanged, this, [this] { refresh(); });
+    if (m_targetSearch != nullptr) {
+      connect(m_targetSearch, &QLineEdit::textChanged, this, [this] {
+        if (filterTargets())
+          refresh();
+      });
+    }
     connect(m_targets->header(), &QHeaderView::sectionResized, this, [this] { fitReasons(); });
     connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_buttons, &QDialogButtonBox::accepted, this, [this] { move(); });
@@ -244,11 +265,24 @@ private:
     if (hadChoice) {
       m_targets->setCurrentItem(items.value(chosen));
     }
+    // The search survives a rigid-group rebuild; a target that no longer
+    // matches cannot remain silently selected for a move.
+    filterTargets();
     qDebug().noquote() << QStringLiteral("Move Component parents of %1: %2")
                               .arg(names, logged.join(QStringLiteral(" | ")));
     for (const QString& line : std::as_const(explained)) {
       qDebug().noquote() << QStringLiteral("Move Component reason shown under %1").arg(line);
     }
+  }
+
+  bool filterTargets() {
+    if (m_targetSearch == nullptr)
+      return false;
+    const auto result = fuse720::filterMoveTargets(*m_targets, m_targetSearch->text(), kReasonRole);
+    m_targetMatches->setText(result.matches == 0
+                                 ? tr("No matching destinations (%1 total).").arg(result.total)
+                                 : tr("%1 matching destinations of %2").arg(result.matches).arg(result.total));
+    return result.selectionChanged;
   }
 
   // The reason rows as tall as their wrapped text in the Location column:
@@ -401,6 +435,8 @@ private:
   QLabel* m_heading = nullptr;
   QCheckBox* m_wholeGroup = nullptr;
   QTreeWidget* m_targets = nullptr;
+  QLineEdit* m_targetSearch = nullptr;
+  QLabel* m_targetMatches = nullptr;
   QPlainTextEdit* m_details = nullptr;
   QDialogButtonBox* m_buttons = nullptr;
 };

@@ -47,11 +47,11 @@ public:
 
   // The design as it is now; the results are found again.
   void setSnapshot(const DocumentSnapshot& snapshot);
-  // The selected results, or all when none is selected.
+  // The selected results, or all when none is selected; empty while updating.
   QVector<FindResult> targets() const;
-  // The selected results only.
+  // The selected results only; empty while updating.
   QVector<FindResult> selected() const;
-  // The result row last made current (double-clicked), if any.
+  // The result row last made current (double-clicked), if any and current.
   bool current(FindResult* result) const;
   // Puts the text in the search field and searches at once.
   void setText(const QString& text);
@@ -80,6 +80,8 @@ protected:
 
 private:
   void search();
+  void markPending();
+  QVector<FindResult> selectedRows() const;
   void updateButtons();
   QString countText() const;
   // Logs where the controls are (and the rows in sight), for UI tests.
@@ -103,6 +105,8 @@ private:
   DocumentSnapshot m_snapshot;
   bool m_haveSnapshot = false;
   bool m_updating = false;
+  bool m_pending = false;
+  quint64 m_searchRevision = 0;
   QString m_logged;
   PropertySearch m_propertySearch;
 };

@@ -24,6 +24,7 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -42,6 +43,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pln.hxx>
 
 #include "bundled_test.hpp"
 #include "check.hpp"
@@ -280,6 +282,45 @@ void test_line_over_a_sharp_edge() {
   }
 }
 
+// Two disconnected, parallel candidate faces. A sketch in their medial
+// plane has no unique normal image; reordering bodies must not change it.
+SectionPart flat_target(double z) {
+  const TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)),
+                                                  0, 20, 0, 10).Face();
+  return {std::make_shared<Shape>(face, std::vector<Shape::NamedFace>{{face, {"F1:face"}}}), {"F1:face"}};
+}
+
+void test_parallel_projection_tie() {
+  const SectionPart lower = flat_target(0);
+  const SectionPart upper = flat_target(10);
+  for (const std::vector<SectionPart>& targets :
+       std::vector<std::vector<SectionPart>>{{lower, upper}, {upper, lower}}) {
+    const auto source_at = [](double z) { return line(gp_Pnt(3, 5, z), gp_Pnt(17, 5, z)); };
+    CHECK(test::throws_with([&] { nearest_curves({source_at(5)}, targets); }, "more than one equally near point"));
+    for (double z : {4.9999, 5.0001}) {
+      const double target_z = z < 5 ? 0 : 10;
+      const auto curves = nearest_curves({source_at(z)}, targets);
+      CHECK(curves.size() == 1);
+      if (curves.size() == 1) {
+        CHECK(curves.front().kind == ModelCurveKind::Line);
+        CHECK(curves.front().start.Distance(gp_Pnt(3, 5, target_z)) <= kNear);
+        CHECK(curves.front().end.Distance(gp_Pnt(17, 5, target_z)) <= kNear);
+      }
+    }
+  }
+  // Two topology identities can represent the same geometric foot; a
+  // duplicate surrounding surface is not a spatial branch ambiguity.
+  const auto coincident = nearest_curves({line(gp_Pnt(3, 5, 5), gp_Pnt(17, 5, 5))}, {lower, flat_target(0)});
+  CHECK(coincident.size() == 1);
+  if (coincident.size() == 1) {
+    CHECK(coincident.front().start.Distance(gp_Pnt(3, 5, 0)) <= kNear);
+    CHECK(coincident.front().end.Distance(gp_Pnt(17, 5, 0)) <= kNear);
+  }
+  const auto single = nearest_curves({line(gp_Pnt(3, 5, 5), gp_Pnt(17, 5, 5))}, {upper});
+  CHECK(single.size() == 1);
+  if (single.size() == 1) CHECK(single.front().start.Distance(gp_Pnt(3, 5, 10)) <= kNear);
+}
+
 void test_refusals() {
   // Past the top's end at x = 20.
   CHECK(test::throws_with(
@@ -323,6 +364,7 @@ MITCAD_BUNDLED_TEST(nearest_curve) {
   test::guarded("circle round a cylinder", test_circle_round_a_cylinder);
   test::guarded("line over a pole", test_line_over_a_pole);
   test::guarded("line over a sharp edge", test_line_over_a_sharp_edge);
+  test::guarded("parallel projection tie", test_parallel_projection_tie);
   test::guarded("refusals", test_refusals);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);

@@ -21,6 +21,7 @@
 #include <QString>
 
 #include "framework/ChromeStyle.hpp"
+#include "framework/Fuse720WorkspacePreferences.hpp"
 #include "framework/InterfaceSize.hpp"
 #include "framework/Language.hpp"
 #include "framework/UiSizes.hpp"
@@ -29,11 +30,14 @@ namespace mitcad {
 
 // In Preferences' order: the General page's Language, then the Display
 // page's rows.
-enum class StartupPreference { Language, InterfaceSize, TextSize, IconSize, PanelIconSize, Font, Layout };
+enum class StartupPreference { Language, WorkspaceProfile, InterfaceSize, TextSize, IconSize, PanelIconSize, Font, Layout };
 
 struct StartupPreferences {
   // The Language preference's code; empty: Automatic.
   QString language;
+  // Effective next launch, including a developer override. If the override is
+  // set, editing the normal saved profile must not prompt for a futile restart.
+  fuse720::WorkspaceProfile workspaceProfile = fuse720::WorkspaceProfile::A;
   int interfaceSize = kDefaultInterfaceSize;
   int textSize = kDefaultUiSize;
   int iconSize = kDefaultUiSize;
@@ -75,6 +79,7 @@ StartupPreferences startupPreferencesInEffect();
 inline StartupPreferences savedStartupPreferences() {
   StartupPreferences saved;
   saved.language = languagePreference();
+  saved.workspaceProfile = fuse720::nextWorkspaceProfile();
   saved.interfaceSize = savedInterfaceSize();
   saved.textSize = savedTextSize();
   saved.iconSize = savedIconSize();

@@ -15,6 +15,8 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QLabel>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -23,6 +25,7 @@
 
 #include "../mcp/LogNames.hpp"
 #include "Dialogs.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "ModelBusy.hpp"
 #include "ModelMessages.hpp"
 #include "PanelTree.hpp"
@@ -30,6 +33,20 @@
 namespace mitcad {
 
 namespace {
+
+class WhereUsedFilterEdit final : public QLineEdit {
+public:
+  using QLineEdit::QLineEdit;
+protected:
+  void keyPressEvent(QKeyEvent* event) override {
+    // Searching is not closing the read-only dialog.
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+      event->accept();
+      return;
+    }
+    QLineEdit::keyPressEvent(event);
+  }
+};
 
 // The first letter upper case: the model's words start a cell.
 QString capitalized(const QString& text) {
@@ -551,6 +568,28 @@ WhereUsedDialog::WhereUsedDialog(ParameterSource source, const QStringList& para
   m_choice->setEnabled(parameters.size() > 1);
   form->addRow(tr("Parameter"), m_choice);
   layout->addLayout(form);
+  if (fuse720::activeWorkspaceProfile() == fuse720::WorkspaceProfile::B) {
+    auto* filters = new QFormLayout;
+    m_filter = new WhereUsedFilterEdit(this);
+    m_filter->setObjectName(QStringLiteral("whereUsedFilter"));
+    m_filter->setAccessibleName(tr("Filter parameter uses"));
+    m_filter->setPlaceholderText(tr("Find owner, use, value or dependency"));
+    m_filter->setClearButtonEnabled(true);
+    filters->addRow(tr("Find use"), m_filter);
+    m_reachFilter = new QComboBox(this);
+    m_reachFilter->setObjectName(QStringLiteral("whereUsedReachFilter"));
+    m_reachFilter->setAccessibleName(tr("Filter dependency reach"));
+    m_reachFilter->addItem(tr("All dependencies"), 0);
+    m_reachFilter->addItem(tr("Direct only"), 1);
+    m_reachFilter->addItem(tr("Indirect only"), 2);
+    filters->addRow(tr("Dependency"), m_reachFilter);
+    layout->addLayout(filters);
+    m_filterStatus = new QLabel(this);
+    m_filterStatus->setObjectName(QStringLiteral("whereUsedFilterStatus"));
+    m_filterStatus->setWordWrap(true);
+    m_filterStatus->hide();
+    layout->addWidget(m_filterStatus);
+  }
   m_summary = new QLabel;
   m_summary->setObjectName(QStringLiteral("whereUsedSummary"));
   m_summary->setWordWrap(true);
@@ -577,6 +616,10 @@ WhereUsedDialog::WhereUsedDialog(ParameterSource source, const QStringList& para
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   layout->addWidget(buttons);
   connect(m_choice, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+  if (m_filter != nullptr) {
+    connect(m_filter, &QLineEdit::textChanged, this, [this] { filterRows(); });
+    connect(m_reachFilter, &QComboBox::currentIndexChanged, this, [this] { filterRows(); });
+  }
   refresh();
 }
 
@@ -595,7 +638,47 @@ QSize WhereUsedDialog::sizeHint() const {
   return QDialog::sizeHint().expandedTo(QSize(640, 360));
 }
 
+void WhereUsedDialog::filterRows() {
+  if (m_filter == nullptr || !m_hasResult) {
+    return;
+  }
+  const QStringList terms = m_filter->text().simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+  const int reach = m_reachFilter->currentData().toInt();
+  int shown = 0;
+  const int total = m_list->topLevelItemCount();
+  for (int i = 0; i < total; ++i) {
+    auto* item = m_list->topLevelItem(i);
+    const bool indirect = item->data(0, Qt::UserRole).toBool();
+    QStringList cells;
+    for (int column = 0; column < m_list->columnCount(); ++column) {
+      cells << item->text(column);
+    }
+    const QString searchable = cells.join(QLatin1Char(' '));
+    const bool textMatches = std::all_of(terms.cbegin(), terms.cend(), [&searchable](const QString& term) {
+      return searchable.contains(term, Qt::CaseInsensitive);
+    });
+    const bool reachMatches = reach == 0 || (reach == 1 && !indirect) || (reach == 2 && indirect);
+    const bool visible = textMatches && reachMatches;
+    if (!visible && m_list->currentItem() == item) {
+      m_list->clearSelection();
+      m_list->setCurrentItem(nullptr);
+    }
+    item->setHidden(!visible);
+    if (visible) {
+      ++shown;
+    }
+  }
+  m_filterStatus->setText(total > 0 && shown == 0
+                            ? tr("No uses match the filters (%1 total).").arg(total)
+                            : tr("Showing %1 of %2 uses.").arg(shown).arg(total));
+  m_filterStatus->show();
+}
+
 void WhereUsedDialog::refresh() {
+  m_hasResult = false;
+  if (m_filterStatus != nullptr) {
+    m_filterStatus->hide();
+  }
   const QString name = parameter();
   m_list->clear();
   m_empty->hide();
@@ -635,11 +718,16 @@ void WhereUsedDialog::refresh() {
     const WhereUsedRow row = whereUsedRow(value.toObject());
     auto* item = new QTreeWidgetItem(m_list, {row.owner, row.use, row.value, row.reached});
     item->setToolTip(2, row.value);
+    if (m_filter != nullptr) {
+      item->setData(0, Qt::UserRole, !value.toObject().value(QStringLiteral("via")).toArray().isEmpty());
+    }
     logged << QStringLiteral("%1 | %2 | %3 | %4").arg(row.owner, row.use, row.value, row.reached);
   }
   for (int column = 0; column < 3; ++column) {
     m_list->resizeColumnToContents(column);
   }
+  m_hasResult = true;
+  filterRows();
   if (uses.isEmpty()) {
     m_empty->setText(tr("Nothing in this design uses %1.").arg(name));
     m_empty->show();

@@ -262,6 +262,78 @@ void test_refused() {
   CHECK(refusal(tapered).find("the point sizes the profile") != std::string::npos);
 }
 
+// The point profile must not silently ignore a second rail or an alternate
+// frame when a fixed binormal is supplied. The exact pyramid is a positive
+// control before and after every refusal; no permissive geometry fallback.
+void test_pointed_options() {
+  const auto straight = [](double y) {
+    ModelCurve line;
+    line.kind = ModelCurveKind::Line;
+    line.start = gp_Pnt(0, y, 0);
+    line.end = gp_Pnt(30, y, 0);
+    return Path{{"c2", line}};
+  };
+  SweepSpec pyramid;
+  pyramid.feature = "F5";
+  pyramid.frame = middle_frame();
+  pyramid.regions = {named(rectangle_region(-3.0, -2.0, 6.0, 4.0))};
+  pyramid.path = straight(0);
+  pyramid.end_tip = gp_Pnt(30, 0, 0);
+  const auto positive = [](const char* label, const SweepSpec& spec) {
+    const auto shape = sweep(spec);
+    const double volume = volume_of(*shape);
+    CHECK(valid(*shape));
+    CHECK(solid_count(*shape) == 1);
+    CHECK(std::abs(volume - 240.0) < 1e-4);
+    CHECK(nearest_vertex(*shape, gp_Pnt(30, 0, 0)) <= kTip);
+    CHECK(has_face(*shape, "F5:start(r1)"));
+    CHECK(!has_face(*shape, "F5:end(r1)"));
+    std::printf("%s: volume %.9f, tip %.9f\n", label, volume,
+                nearest_vertex(*shape, gp_Pnt(30, 0, 0)));
+  };
+  const auto refuse = [](const char* label, const SweepSpec& spec, const char* reason) {
+    try {
+      const auto shape = sweep(spec);
+      std::printf("%s: unexpectedly built volume %.9f\n", label, volume_of(*shape));
+      return false;
+    } catch (const std::invalid_argument& e) {
+      std::printf("%s: refused %s\n", label, e.what());
+      return std::string(e.what()).find(reason) != std::string::npos;
+    } catch (const std::exception& e) {
+      std::printf("%s: unrelated failure %s\n", label, e.what());
+      return false;
+    }
+  };
+  positive("pointed pyramid", pyramid);
+  SweepSpec rail2 = pyramid;
+  rail2.rail2 = straight(5);
+  CHECK(refuse("pointed second-only rail", rail2,
+               "takes no taper, end scale, guide rail or guide surfaces"));
+  positive("after rail refusal", pyramid);
+
+  SweepSpec fixed = pyramid;
+  fixed.binormal = gp_Dir(0, 0, 1);
+  positive("pointed fixed-only", fixed);
+  SweepSpec mixed = fixed;
+  mixed.frenet = true;
+  CHECK(refuse("pointed fixed + Frenet", mixed, "a fixed binormal"));
+  positive("after Frenet refusal", fixed);
+  mixed = fixed;
+  mixed.auxiliary = straight(5);
+  CHECK(refuse("pointed fixed + auxiliary", mixed, "a fixed binormal"));
+  positive("after auxiliary refusal", fixed);
+  mixed = fixed;
+  mixed.constant_binormal = gp_Dir(0, 1, 0);
+  CHECK(refuse("pointed fixed + constant binormal", mixed, "a fixed binormal"));
+  positive("after constant-binormal refusal", fixed);
+
+  // Ordinary sweep diagnostics are unchanged.
+  rail2.end_tip.reset();
+  CHECK(refuse("plain second-only rail", rail2, "a second guide rail needs a first one"));
+  mixed.end_tip.reset();
+  CHECK(refuse("plain fixed + constant binormal", mixed, "a fixed binormal"));
+}
+
 // The reproduction as a loft (Wanted 1): the arc's start point, the circle
 // at its middle and its end point, along the arc as the centre line.
 void test_loft_along_centre_line() {
@@ -309,6 +381,7 @@ MITCAD_BUNDLED_TEST(sweep_point_tips) {
   test::guarded("twisted square", test::test_twisted_square);
   test::guarded("profile at the start", test::test_profile_at_start);
   test::guarded("refused", test::test_refused);
+  test::guarded("pointed option coherence", test::test_pointed_options);
   test::guarded("loft along the centre line", test::test_loft_along_centre_line);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);

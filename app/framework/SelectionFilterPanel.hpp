@@ -63,6 +63,7 @@ private:
   std::function<void(const QString&)> m_changed;
   QPointer<QWidget> m_window;
   QLabel* m_title = nullptr;
+  QWidget* m_presets = nullptr;
   std::array<QAction*, kFilterRowCount> m_actions{};
   std::array<QToolButton*, kFilterRowCount> m_buttons{};
   QAction* m_reset = nullptr;

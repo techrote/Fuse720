@@ -1394,6 +1394,19 @@ impl EqKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_scale_circle_contact_side_retains_signed_geometry() {
+        let eq = EqKind::TanCirclesAt { e: [0, 1], c1: [2, 3], c2: [4, 5] };
+        for scale in [1e-250, 1e-164, 1.0, 1e160, 1e250] {
+            let same = [0.0, 0.0, 3.0 * scale, 4.0 * scale, 6.0 * scale, 8.0 * scale];
+            let opposite = [0.0, 0.0, 3.0 * scale, 4.0 * scale, -6.0 * scale, -8.0 * scale];
+            let degenerate = [0.0, 0.0, 0.0, 0.0, 6.0 * scale, 8.0 * scale];
+            assert!((eq.contact_side(&same) - 1.0).abs() < 1e-12, "scale={scale:e}");
+            assert!((eq.contact_side(&opposite) + 1.0).abs() < 1e-12, "scale={scale:e}");
+            assert_eq!(eq.contact_side(&degenerate), 0.0);
+        }
+    }
+
     use super::*;
     use crate::scalar::{Dual, LANES};
     use crate::spline::clamped_uniform_knots;
@@ -2082,6 +2095,52 @@ mod tests {
                     grad[i]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn wide_unit_large_diagonal_is_not_false_perpendicularity() {
+        let kind=EqKind::DirPerp { a1:[0,1],a2:[2,3],b1:[4,5],b2:[6,7] };
+        let s=f64::MAX;
+        let x=[0.0,0.0,s,s,0.0,0.0,s,0.0];
+        let f=kind.residual(&x,0.0,1.0);
+        assert!((f-1.0/2.0_f64.sqrt()).abs()<2e-14,"large diagonal residual={f}");
+    }
+
+    #[test]
+    fn wide_unit_production_direction_never_collapses_to_false_perpendicularity() {
+        let kind=EqKind::DirPerp { a1:[0,1],a2:[2,3],b1:[4,5],b2:[6,7] };
+        let want=1.0/2.0_f64.sqrt();
+        for s in [f64::from_bits(1),1e-310,1.0,f64::MAX] {
+            let x=[0.0,0.0,s,s,0.0,0.0,s,0.0];
+            let f=kind.residual(&x,0.0,1.0);
+            assert!((f-want).abs()<2e-14,"s={s:e} residual={f}");
+            let mut xd=x.map(Dual::cst);
+            xd[3].d[0]=s;
+            xd[2].d[1]=s; xd[3].d[1]=s;
+            let r=kind.residual(&xd,0.0,1.0);
+            assert!((r.v-f).abs()<2e-14 && (r.d[0]+want/2.0).abs()<2e-14, "s={s:e}, r={r:?}");
+            assert!(r.d[1].abs()<2e-14 && r.d[2..].iter().all(|d| *d==0.0));
+        }
+    }
+
+    #[test]
+    fn wide_quotient_direction_residual_and_jacobian() {
+        let kind = EqKind::DirPerp {
+            a1: [0, 1], a2: [2, 3], b1: [4, 5], b2: [6, 7],
+        };
+        for scale in [1e-310, 1e-250, 1.0, 1e250] {
+            let x = [0.0, 0.0, 3.0*scale, 4.0*scale, 0.0, 0.0, 4.0*scale, -3.0*scale];
+            let mut xd = x.map(Dual::cst);
+            xd[7].d[0] = scale;
+            // A radial perturbation of B must leave the direction unchanged.
+            xd[6].d[1] = 4.0*scale;
+            xd[7].d[1] = -3.0*scale;
+            let r = kind.residual(&xd, 0.0, 1.0);
+            let f = kind.residual(&x, 0.0, 1.0);
+            assert!(f.abs() < 1e-10 && (r.v-f).abs() < 1e-10, "scale={scale:e}, r={r:?}");
+            assert!((r.d[0] - 0.16).abs() < 1e-10, "scale={scale:e}, r={r:?}");
+            assert!(r.d[1].abs() < 1e-10 && r.d[2..].iter().all(|d| *d == 0.0));
         }
     }
 

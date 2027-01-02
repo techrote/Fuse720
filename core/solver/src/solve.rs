@@ -113,7 +113,24 @@ pub(crate) fn evaluate(
 }
 
 fn max_abs(v: &[f64]) -> f64 {
-    v.iter().fold(0.0, |m, x| m.max(x.abs()))
+    // f64::max ignores NaN. An invalid residual must not disappear from
+    // the convergence test (e.g. a sum of residuals containing only NaNs).
+    v.iter().fold(0.0, |m, x| {
+        if x.is_finite() {
+            m.max(x.abs())
+        } else {
+            f64::INFINITY
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn nonfinite_residual_is_never_discarded() {
+    assert_eq!(max_abs(&[2.0, -4.0, 1.0]), 4.0);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(max_abs(&[0.0, invalid, 1.0]), f64::INFINITY);
+    }
 }
 
 fn norm2(v: &[f64]) -> f64 {
@@ -335,6 +352,13 @@ pub(crate) fn lm_damped(
     let mut iterations = 0;
     for it in 0..ctx.max_iterations {
         let res = max_abs(&work.f);
+        if !res.is_finite() || !ctx.tol.is_finite() {
+            return Run {
+                converged: false,
+                iterations: it,
+                residual: res,
+            };
+        }
         if res <= target {
             return Run {
                 converged: true,
@@ -434,7 +458,7 @@ pub(crate) fn lm_damped(
     }
     let res = max_abs(&work.f);
     Run {
-        converged: res <= ctx.tol,
+        converged: res.is_finite() && ctx.tol.is_finite() && res <= ctx.tol,
         iterations,
         residual: res,
     }
@@ -575,6 +599,31 @@ const LINE_RANK: f64 = 1e-8;
 /// `u` has no part in the others (a least-squares solution of least
 /// length).
 fn solve3(m: [[f64; 3]; 3], rhs: [f64; 3]) -> [f64; 3] {
+    let matrix_scale = m.iter().flatten().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    // Jacobi's stopping test squares the entries and multiplies them by
+    // 1e-32. For exceptional finite scales those intermediate squares lose
+    // their meaning even though the normalized PSD problem has the same
+    // rank. Keep the ordinary arithmetic sequence for normal CAD values.
+    let exceptional = matrix_scale > 1e140 || (matrix_scale > 0.0 && matrix_scale < 1e-140);
+    let scales = if exceptional
+        && m.iter().flatten().all(|v| v.is_finite())
+        && rhs.iter().all(|v| v.is_finite())
+    {
+        let rhs_scale = rhs.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+        if rhs_scale == 0.0 {
+            return [0.0; 3];
+        }
+        Some((matrix_scale, rhs_scale))
+    } else {
+        None
+    };
+    // Separate matrix and RHS scaling so a large component in a discarded
+    // eigen-direction cannot poison an otherwise representable solution.
+    let (m, rhs) = if let Some((a, b)) = scales {
+        (m.map(|row| row.map(|v| v / a)), rhs.map(|v| v / b))
+    } else {
+        (m, rhs)
+    };
     let (values, vectors) = eigen3(m);
     let largest = values.iter().fold(0.0, |a: f64, &b| a.max(b));
     let mut u = [0.0; 3];
@@ -586,11 +635,81 @@ fn solve3(m: [[f64; 3]; 3], rhs: [f64; 3]) -> [f64; 3] {
             continue;
         }
         let along = (0..3).map(|i| vectors[i][k] * rhs[i]).sum::<f64>() / value;
+        let along = if let Some((a, b)) = scales {
+            let ratio = b / a;
+            if ratio.is_normal() {
+                along * ratio
+            } else {
+                // The scale ratio alone can overflow or lose a small
+                // subnormal result. Apply the projection first, including
+                // the exactly zero direction, before dividing by the scale.
+                (along * b) / a
+            }
+        } else {
+            along
+        };
         for (i, x) in u.iter_mut().enumerate() {
             *x += along * vectors[i][k];
         }
     }
     u
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_retains_rank_one_at_extreme_matrix_scales() {
+    for scale in [
+        f64::from_bits(1), 1e-250, 1e-170, 1.0, 1e170, 1e250, 0.75 * f64::MAX,
+    ] {
+        let m = [[scale, scale, 0.0], [scale, scale, 0.0], [0.0; 3]];
+        let u = solve3(m, [scale, scale, 0.0]);
+        assert!((u[0] - 0.5).abs() < 1e-13 && (u[1] - 0.5).abs() < 1e-13 && u[2] == 0.0,
+                "scale={scale:e}, rank-one minimum-norm step={u:?}");
+    }
+    // Huge RHS entirely in the null space; an overflowing RHS/matrix
+    // scale ratio must not turn an exactly zero projection into NaN.
+    let s = f64::from_bits(1);
+    let u = solve3([[s,s,0.0],[s,s,0.0],[0.0;3]], [f64::MAX,-f64::MAX,0.0]);
+    assert!(u.iter().all(|v| *v == 0.0), "{u:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_keeps_rotated_rank_two_and_relative_cutoff() {
+    let q1 = [1.0 / 2.0_f64.sqrt(), 1.0 / 2.0_f64.sqrt(), 0.0];
+    let q2 = [1.0 / 6.0_f64.sqrt(), -1.0 / 6.0_f64.sqrt(), 2.0 / 6.0_f64.sqrt()];
+    let q3 = [1.0 / 3.0_f64.sqrt(), -1.0 / 3.0_f64.sqrt(), -1.0 / 3.0_f64.sqrt()];
+    for scale in [1e-250, 1e-170, 1.0, 1e170, 1e250] {
+        let m = std::array::from_fn(|i| std::array::from_fn(|j|
+            scale * (3.0*q1[i]*q1[j] + 0.5*q2[i]*q2[j] + 1e-12*q3[i]*q3[j])));
+        // The tiny third eigenvalue is below the existing LINE_RANK;
+        // its large RHS component must not pull along the forbidden axis.
+        let rhs = std::array::from_fn(|i| scale * (2.0*q1[i] - 0.75*q2[i] + 17.0*q3[i]));
+        let u = solve3(m,rhs);
+        for i in 0..3 {
+            let want = (2.0/3.0)*q1[i] - 1.5*q2[i];
+            assert!((u[i]-want).abs() < 1e-12, "scale={scale:e}, u={u:?}, i={i}, want={want}");
+        }
+        let along_null=(0..3).map(|i|u[i]*q3[i]).sum::<f64>();
+        assert!(along_null.abs() < 1e-12, "scale={scale:e}, along_null={along_null}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn line_pseudoinverse_ordinary_arithmetic_and_zero_rank_unchanged() {
+    let m = [[1.0,0.2,0.0],[0.2,0.5,0.1],[0.0,0.1,0.25]];
+    let rhs = [0.25,-1.0,2.0];
+    let (values,vectors) = eigen3(m);
+    let largest=values.iter().copied().fold(0.0_f64,f64::max);
+    let mut ordinary=[0.0;3];
+    for (k,&v) in values.iter().enumerate() {
+        if v <= LINE_RANK*largest { continue; }
+        let along=(0..3).map(|i|vectors[i][k]*rhs[i]).sum::<f64>()/v;
+        for (i,x) in ordinary.iter_mut().enumerate() { *x += along*vectors[i][k]; }
+    }
+    assert_eq!(solve3(m,rhs).map(f64::to_bits),ordinary.map(f64::to_bits));
+    assert_eq!(solve3([[0.0;3];3],rhs),[0.0;3]);
 }
 
 /// [`drag`] toward points or a line ([`Pull`], mitcad#4053).
@@ -628,7 +747,7 @@ pub(crate) fn drag_toward(
     ctx.eqs.evaluate(comp, params, ctx.scale, &mut work.f, None);
     let res = max_abs(&work.f);
     Run {
-        converged: res <= ctx.tol,
+        converged: res.is_finite() && ctx.tol.is_finite() && res <= ctx.tol,
         iterations,
         residual: res,
     }
@@ -662,10 +781,10 @@ pub(crate) fn nudge(comp: &Component, params: &mut [f64], delta: f64) {
 /// x 3) how far the linearized constraints let the point follow a pull
 /// along each axis. The pull is the one whose step takes the point nearest
 /// the line, the Gauss-Newton step of the distance: `u` minimizes
-/// `|W (r - s0 - B u)|`, `W = I - d dᵀ` (no distance along the line) and
+/// `|W (r - s0 - B u)|`, `W = I - d dÃƒÂ¡Ã‚ÂµÃ¢â€šÂ¬` (no distance along the line) and
 /// `r` the way to the line's origin, so that a line the point can reach
 /// in one linear step (a planar or slider joint) is reached in one. The
-/// pull has no part in the directions of `Bᵀ W B`'s eigenvalues below
+/// pull has no part in the directions of `BÃƒÂ¡Ã‚ÂµÃ¢â€šÂ¬ W B`'s eigenvalues below
 /// [`LINE_RANK`] of its largest: where the point may go along the line at
 /// the same distance (the line parallel to the plane it moves in), it
 /// stays where it was along it; where the constraints do not let it go,
@@ -706,7 +825,7 @@ fn line_step(
         std::array::from_fn(|i| across(std::array::from_fn(|r| basis[i][cols[r]]), direction));
     let rest: [f64; 3] = std::array::from_fn(|r| origin[r] - params[comp.vars[cols[r]]] - s0[r]);
     let dot3 = |x: &[f64; 3], y: &[f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    // `Bᵀ W B u = Bᵀ W rest` (`W` symmetric and `W W = W`), only in the
+    // `BÃƒÂ¡Ã‚ÂµÃ¢â€šÂ¬ W B u = BÃƒÂ¡Ã‚ÂµÃ¢â€šÂ¬ W rest` (`W` symmetric and `W W = W`), only in the
     // directions the point may go across the line: a way along the line
     // at the same distance, and one the constraints do not allow (where
     // `B` holds only rounding), are left out.
@@ -867,12 +986,38 @@ impl System {
     /// Moves the goals toward their targets as far as the constraints allow
     /// (constraints are hard, goals soft), moving other geometry as little
     /// as possible. Used while the user drags geometry: call it for each
-    /// pointer position.
+    /// pointer position. Overlapping selections may repeat an identical goal;
+    /// it counts once. Different targets for the same unknown are ambiguous
+    /// and refuse the drag without moving any geometry. A stale/deleted
+    /// point or an unsupported radius target refuses the whole selection,
+    /// rather than silently dragging only its remaining valid targets.
     pub fn drag(&mut self, goals: &[DragGoal], opts: &SolveOptions) -> SolveResult {
         self.run(opts, goals)
     }
 
+    /// Invalid numerical input is not a constraint conflict. No geometry
+    /// has been committed; the caller may repair the bad edit and retry.
+    fn invalid_numerics() -> SolveResult {
+        SolveResult {
+            status: SolveStatus::NotConverged,
+            iterations: 0,
+            residual: f64::INFINITY,
+            conflicts: Vec::new(),
+            degenerate: Vec::new(),
+        }
+    }
+
     fn run(&mut self, opts: &SolveOptions, goals: &[DragGoal]) -> SolveResult {
+        if !self.finite_live_parameters()
+            || !opts.tolerance.is_finite()
+            || opts.tolerance <= 0.0
+            || goals.iter().any(|g| match g {
+                DragGoal::Point { target, .. } => !target.iter().all(|v| v.is_finite()),
+                DragGoal::Radius { target, .. } => !target.is_finite(),
+            })
+        {
+            return Self::invalid_numerics();
+        }
         let classes = self.point_classes();
         let (dir_conflicts, _) = direction::check(self, &classes);
         if !dir_conflicts.is_empty() {
@@ -929,14 +1074,14 @@ impl System {
     // (mitcad#6365).
 
     /// The value each dimension was last satisfied at, by constraint index.
-    fn last_values(&self) -> Vec<f64> {
+    fn last_values(&self) -> Vec<Option<f64>> {
         self.constraints
             .iter()
-            .map(|c| c.as_ref().map_or(0.0, |r| r.last_value))
+            .map(|c| c.as_ref().and_then(|r| r.last_value))
             .collect()
     }
 
-    fn set_last_values(&mut self, values: &[f64]) {
+    fn set_last_values(&mut self, values: &[Option<f64>]) {
         for (c, v) in self.constraints.iter_mut().zip(values) {
             if let Some(rec) = c {
                 rec.last_value = *v;
@@ -991,7 +1136,7 @@ impl System {
         opts: &SolveOptions,
         classes: &[usize],
         stalled: &[Stalled],
-        start: &(Vec<f64>, Vec<f64>),
+        start: &(Vec<f64>, Vec<Option<f64>>),
     ) -> Option<SolveResult> {
         let left = (
             std::mem::replace(&mut self.params, start.0.clone()),
@@ -1059,16 +1204,16 @@ impl System {
     }
 
     /// Goal unknowns and targets.
-    fn goal_params(&self, goals: &[DragGoal]) -> Vec<(usize, f64)> {
+    fn goal_params(&self, goals: &[DragGoal]) -> Option<Vec<(usize, f64)>> {
         let mut out = Vec::new();
         for g in goals {
             match *g {
                 DragGoal::Point { point, target } => {
-                    if let Ok(p) = self.pidx(point) {
-                        let d = self.pd(p);
-                        out.push((d.x, target[0]));
-                        out.push((d.y, target[1]));
-                    }
+                    // A removed point is not a soft goal we may ignore.
+                    // Reject the entire batch before any free goal moves.
+                    let d = self.pd(self.pidx(point).ok()?);
+                    out.push((d.x, target[0]));
+                    out.push((d.y, target[1]));
                 }
                 DragGoal::Radius { entity, target } => match self.ent(entity) {
                     Ok(EntityData::Circle { r, .. }) => out.push((*r, target)),
@@ -1083,11 +1228,33 @@ impl System {
                         out.push((*ts, self.params[*ts]));
                         out.push((*te, self.params[*te]));
                     }
-                    _ => {}
+                    _ => return None,
                 },
             }
         }
-        out
+        // A goal unknown must occur once: Pull::Points uses one gradient
+        // entry and metric weight per column. Repeated selected vertices
+        // otherwise multiply its weight while the gradient overwrites it;
+        // free parameters silently take the last target. Preserve the first
+        // unique occurrence and the normal arithmetic/order. Distinct unknowns
+        // (including constrained points that happen to coincide) stay distinct.
+        if goals.len() > 1 {
+            let mut seen = std::collections::HashMap::with_capacity(out.len());
+            let mut unique = Vec::with_capacity(out.len());
+            for (var, target) in out {
+                if let Some(previous) = seen.get(&var) {
+                    if *previous != target {
+                        return None;
+                    }
+                } else {
+                    seen.insert(var, target);
+                    unique.push((var, target));
+                }
+            }
+            Some(unique)
+        } else {
+            Some(out)
+        }
     }
 
     fn run_prepared(
@@ -1098,7 +1265,14 @@ impl System {
     ) -> SolveResult {
         let scale = self.scale();
         let tol = opts.tolerance * scale;
-        let goal_params = self.goal_params(goals);
+        if !scale.is_finite() || !tol.is_finite() || tol <= 0.0 {
+            return Self::invalid_numerics();
+        }
+        let Some(goal_params) = self.goal_params(goals) else {
+            // Invalid input, not a contradiction among hard constraints.
+            // Refuse before even the independent/free goal updates.
+            return Self::invalid_numerics();
+        };
         // Goals on unknowns without equations move freely.
         for &(g, t) in &goal_params {
             if prep.free.contains(&g) {
@@ -1107,14 +1281,31 @@ impl System {
         }
         // Continuation: large dimension changes are applied in steps.
         let mut changed: Vec<(usize, f64, f64)> = Vec::new();
+        let mut observe: Vec<(usize, f64)> = Vec::new();
         let mut steps = 1usize;
         for (i, rec) in self.live_constraints() {
             let Some(v) = rec.def.value() else { continue };
-            let last = rec.last_value;
+            let history = rec.last_value.filter(|v| v.is_finite());
+            // A dimension can be authored while its imported geometry is
+            // nonfinite, or its initial measurement overflows. There is no
+            // valid continuation start in that case. Once geometry is repaired,
+            // seed from its current finite measurement; if still unavailable,
+            // solve directly at the prepared target instead of interpolating
+            // from a fabricated value. Only a measured satisfied target below
+            // can establish history, including when the first solve needs no
+            // continuation step.
+            let last = history.or_else(|| self.measure_rec(rec).filter(|m| m.is_finite()));
+            if history.is_none() {
+                observe.push((i, v));
+            }
+            let Some(last) = last else { continue };
             if (v - last).abs() <= tol {
                 continue;
             }
             changed.push((i, last, v));
+            if history.is_some() {
+                observe.push((i, v));
+            }
             let n = if rec.def.is_angular() {
                 ((v - last).abs() / (std::f64::consts::PI / 8.0)).ceil()
             } else {
@@ -1150,7 +1341,7 @@ impl System {
         }
         // Dimensions that now hold (also in the parts that did solve when
         // another part failed) are the start of the next continuation.
-        for (i, _, v) in changed {
+        for (i, v) in observe {
             let Some(rec) = self.constraints[i].as_ref() else {
                 continue;
             };
@@ -1163,7 +1354,7 @@ impl System {
                 .measure_rec(rec)
                 .is_some_and(|m| (m - v).abs() <= limit);
             if holds && let Some(rec) = self.constraints[i].as_mut() {
-                rec.last_value = v;
+                rec.last_value = Some(v);
             }
         }
         if result.status == SolveStatus::Converged {
@@ -1415,7 +1606,7 @@ impl System {
                 unsolved.push(k);
                 // Explain the failure at the least-squares point, then put the
                 // component back where it was.
-                let found: Vec<Dependency> = if explain {
+                let found: Vec<Dependency> = if explain && run.residual.is_finite() {
                     let deps = analysis::component_dependencies(
                         &eqs, comp, &params, scale, &mut work, false,
                     );
@@ -1552,7 +1743,9 @@ impl System {
     }
 
     /// The constraints whose equations the current geometry does not
-    /// satisfy within `tolerance` (millimetres), ascending.
+    /// satisfy within `tolerance` (millimetres), ascending. A named
+    /// equation with a nonfinite residual is not satisfied, even when
+    /// another coordinate of the same point is valid.
     pub fn violated(&mut self, tolerance: f64) -> Vec<ConstraintId> {
         self.ensure_prepared();
         let prep = self.prepared.as_ref().expect("prepared");
@@ -1562,7 +1755,7 @@ impl System {
             let mut f = vec![0.0; comp.eqs.len()];
             evaluate(prep, comp, &self.params, scale, &mut f, None);
             for (&ei, r) in comp.eqs.iter().zip(&f) {
-                if r.abs() > tolerance
+                if (!r.is_finite() || r.abs() > tolerance)
                     && let Some(c) = prep.eqs[ei].constraint()
                 {
                     out.insert(c);
@@ -1574,9 +1767,15 @@ impl System {
 
     /// Largest residual of the current geometry (millimetres).
     pub fn residual(&mut self) -> f64 {
+        if !self.finite_live_parameters() {
+            return f64::INFINITY;
+        }
+        let scale = self.scale();
+        if !scale.is_finite() {
+            return f64::INFINITY;
+        }
         self.ensure_prepared();
         let prep = self.prepared.as_ref().expect("prepared");
-        let scale = self.scale();
         let mut res: f64 = 0.0;
         for comp in &prep.comps {
             let mut f = vec![0.0; comp.eqs.len()];

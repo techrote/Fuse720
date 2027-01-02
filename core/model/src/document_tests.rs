@@ -676,14 +676,13 @@ fn rejected_commands_change_nothing() {
         assert!(error.contains(expected), "'{expected}' not in '{error}'");
     }
     // An empty name (a name in use is allowed, mitcad#1107).
-    assert!(
-        b.doc
-            .add_feature(
-                &extrude(sketch, &[&region], 1.0, "new_body", &[]),
-                Some(" ")
-            )
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .add_feature(
+            &extrude(sketch, &[&region], 1.0, "new_body", &[]),
+            Some(" ")
+        )
+        .is_err());
     let error = b
         .doc
         .add_rectangle(sketch, [0.0, 0.0], &num(0.0), &num(5.0))
@@ -696,11 +695,10 @@ fn rejected_commands_change_nothing() {
         "{error}"
     );
     assert!(!error.contains("length must"), "{error}");
-    assert!(
-        b.doc
-            .add_circle(sketch, [f64::NAN, 0.0], &num(5.0))
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .add_circle(sketch, [f64::NAN, 0.0], &num(5.0))
+        .is_err());
     assert!(b.doc.add_circle(b.extrude, [0.0, 0.0], &num(5.0)).is_err());
     assert!(b.doc.set_parameter("nope", 1.0).is_err());
     assert!(b.doc.set_parameter("d1", f64::INFINITY).is_err());
@@ -755,12 +753,11 @@ fn expressions_drive_features_and_recompute_only_on_value_changes() {
     // The same value in another form changes the definition, not the
     // geometry: nothing recomputes.
     let recomputes = b.doc.recompute_count();
-    assert!(
-        b.doc
-            .set_parameter_expression("d3", "(d1 / 3 + 5 mm)", None)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(b
+        .doc
+        .set_parameter_expression("d3", "(d1 / 3 + 5 mm)", None)
+        .unwrap()
+        .is_empty());
     assert_eq!(b.doc.recompute_count(), recomputes);
     assert_eq!(b.doc.undo_label(), Some("Change d3"));
     // Renames rewrite references; features follow by id.
@@ -788,20 +785,18 @@ fn expressions_drive_features_and_recompute_only_on_value_changes() {
             .to_string(),
         "circular reference: wall -> rim -> wall"
     );
-    assert!(
-        b.doc
-            .set_parameter_expression("width", "30 deg", None)
-            .unwrap_err()
-            .to_string()
-            .contains("expected length, found angle"),
-    );
-    assert!(
-        b.doc
-            .set_parameter_expression("width", "60", Some(crate::expr::Unit::DEG))
-            .unwrap_err()
-            .to_string()
-            .contains("Sketch1 uses it as a length")
-    );
+    assert!(b
+        .doc
+        .set_parameter_expression("width", "30 deg", None)
+        .unwrap_err()
+        .to_string()
+        .contains("expected length, found angle"),);
+    assert!(b
+        .doc
+        .set_parameter_expression("width", "60", Some(crate::expr::Unit::DEG))
+        .unwrap_err()
+        .to_string()
+        .contains("Sketch1 uses it as a length"));
     // An angle parameter has degrees; a unitless one has no unit.
     b.doc
         .add_parameter_expression("tilt", "PI / 4 * 1 rad", None, "")
@@ -874,6 +869,381 @@ fn previews_do_not_commit_and_the_commit_reuses_them() {
     assert!(b.doc.preview_add(&bad, None).is_err());
 }
 
+#[test]
+fn fuse720_preview_preflight_refusals_discard_previous_result() {
+    for attempt in 0..8 {
+        let mut b = block();
+        let witness_sketch = b.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+        let witness_region = b
+            .doc
+            .add_rectangle(witness_sketch, [100.0, 100.0], &num(10.0), &num(12.0))
+            .unwrap()
+            .region;
+        let witness_feature = b
+            .doc
+            .add_feature(
+                &extrude(witness_sketch, &[&witness_region], 8.0, "new_body", &[]),
+                None,
+            )
+            .unwrap()
+            .uid;
+        let witness_body = BodyUid::new(witness_feature, 0);
+        let witness_history = b.history(witness_body);
+        b.doc.mark_saved();
+        b.doc.set_parameter("d3", 35.0).unwrap();
+        b.doc.undo().unwrap();
+        let before = b.doc.to_json();
+        let revision = b.doc.revision();
+        let depth = b.doc.undo_depth();
+        let undo = b.doc.undo_label().map(str::to_owned);
+        let redo = b.doc.redo_label().map(str::to_owned);
+        let committed = b.history(b.body);
+        let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+        let bad = extrude(
+            b.sketch,
+            &[&"r{c9}".parse().unwrap()],
+            30.0,
+            "new_body",
+            &[],
+        );
+        let mut cold = Document::from_json(&before, MockKernel::default()).unwrap();
+        assert_eq!(
+            b.doc.preview_edit(b.extrude, &good).unwrap().status,
+            FeatureStatus::Ok
+        );
+        assert_ne!(b.doc.preview_body(b.body).unwrap().history, committed);
+        assert!(b.doc.preview_feature().is_some());
+
+        let rejected = match attempt {
+            0 => b.doc.preview_add(&bad, None).is_err(),
+            1 => b.doc.preview_edit(b.extrude, &bad).is_err(),
+            2 => b.doc.preview_add_batch(&good, &[bad], None, None).is_err(),
+            3 => b
+                .doc
+                .preview_add_to(&good, None, Some(crate::ids::ComponentUid(u32::MAX)))
+                .is_err(),
+            4 => b.doc.preview_add(&good, Some(" ")).is_err(),
+            5 => b
+                .doc
+                .preview_add_batch(&good, &[], None, Some(crate::ids::ComponentUid(u32::MAX)))
+                .is_err(),
+            6 => b
+                .doc
+                .preview_add_batch(&good, &[], Some(" "), None)
+                .is_err(),
+            _ => b.doc.preview_edit(FeatureUid(u64::MAX), &good).is_err(),
+        };
+        assert!(rejected, "preflight case {attempt}");
+        assert!(
+            b.doc.preview_feature().is_none(),
+            "stale definition for case {attempt}"
+        );
+        assert!(
+            b.doc.preview_body(b.body).is_none(),
+            "stale shape for case {attempt}"
+        );
+        assert!(
+            b.doc.preview_tool().is_none(),
+            "stale tool for case {attempt}"
+        );
+        assert_eq!(
+            (b.doc.to_json(), b.doc.revision(), b.doc.undo_depth()),
+            (before, revision, depth)
+        );
+        assert_eq!(b.doc.undo_label(), undo.as_deref());
+        assert_eq!(b.doc.redo_label(), redo.as_deref());
+        assert!(!b.doc.is_modified());
+        assert_eq!(b.history(b.body), committed);
+        assert_eq!(b.status(b.extrude), FeatureStatus::Ok);
+        assert_eq!(b.history(witness_body), witness_history);
+        assert_eq!(b.status(witness_feature), FeatureStatus::Ok);
+
+        // A new valid preview and commit must recover exactly as on a freshly
+        // reopened document, without requiring a cache reset or guessed rebind.
+        let fresh = b.doc.preview_edit(b.extrude, &good).unwrap();
+        assert_eq!(fresh.status, FeatureStatus::Ok);
+        b.doc.edit_feature(b.extrude, &good).unwrap();
+        cold.edit_feature(b.extrude, &good).unwrap();
+        assert_eq!(b.doc.to_json(), cold.to_json());
+        assert_eq!(b.history(b.body), cold.body_shape(b.body).unwrap().history);
+        assert_eq!(b.doc.undo_depth(), depth + 1);
+        assert_eq!(b.doc.redo_label(), None);
+        assert_eq!(b.history(witness_body), witness_history);
+        b.doc.undo().unwrap();
+        assert_eq!(b.history(b.body), committed);
+        assert_eq!(b.doc.revision(), revision);
+        b.doc.redo().unwrap();
+        assert_eq!(b.history(witness_body), witness_history);
+        assert_eq!(b.history(b.body), cold.body_shape(b.body).unwrap().history);
+    }
+}
+
+#[test]
+fn fuse720_preview_temporary_marker_is_not_revision_freshness() {
+    let mut b = block();
+    b.doc.mark_saved();
+    b.doc.set_parameter("d3", 35.0).unwrap();
+    b.doc.undo().unwrap();
+    let before = b.doc.to_json();
+    let revision = b.doc.revision();
+    let depth = b.doc.undo_depth();
+    let committed = b.history(b.body);
+    let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+    let original_marker = b.doc.marker();
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_feature().is_some());
+    b.doc.set_temporary_marker(original_marker - 1).unwrap();
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert!(b.doc.preview_feature().is_none());
+    assert!(b.doc.preview_body(b.body).is_none());
+    assert_eq!(b.doc.marker(), original_marker - 1);
+    assert!(b.doc.body_shape(b.body).is_none());
+    assert_eq!(b.doc.redo_label(), Some("Change d3"));
+    b.doc.set_temporary_marker(original_marker).unwrap();
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.doc.to_json(), before);
+    assert_eq!(b.history(b.body), committed);
+    assert!(b.doc.preview_feature().is_none());
+    assert_eq!(b.doc.redo_label(), Some("Change d3"));
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_feature().is_some());
+}
+#[test]
+fn fuse720_checkpoint_preserves_held_marker_side() {
+    for transaction in [false, true] {
+        for held in [false, true] {
+            let mut b = block();
+            let end = b.doc.marker();
+            for name in ["Left", "Right"] {
+                b.doc
+                    .create_component(Some(name), crate::Transform::IDENTITY, false)
+                    .unwrap();
+            }
+            if held {
+                b.doc.set_marker_among_entries(end, 1).unwrap();
+            }
+            b.doc.set_temporary_marker(end - 1).unwrap();
+            let original = b.doc.to_json();
+            let original_end = b.doc.to_json_with_marker(end);
+            let original_recovery = b.doc.recovery_state(Some(end)).to_json();
+            let revision = b.doc.revision();
+            let depth = b.doc.undo_depth();
+            let undo = b.doc.undo_label().map(str::to_owned);
+            let redo = b.doc.redo_label().map(str::to_owned);
+            let disturb = |doc: &mut Document<MockKernel>| {
+                doc.set_temporary_marker(end).unwrap();
+                doc.set_marker_among_entries(end, if held { 2 } else { 1 })
+                    .unwrap();
+                doc.set_temporary_marker(end - 1).unwrap();
+            };
+            if transaction {
+                let error = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                    disturb(doc);
+                    Err(ModelError::Cancelled)
+                });
+                assert_eq!(error, Err(ModelError::Cancelled));
+            } else {
+                let token = b.doc.begin_command().unwrap();
+                disturb(&mut b.doc);
+                b.doc.restore_command(&token).unwrap();
+                b.doc.discard_command(&token).unwrap();
+            }
+            assert_eq!(b.doc.to_json(), original);
+            assert_eq!((b.doc.revision(), b.doc.undo_depth()), (revision, depth));
+            assert_eq!(b.doc.undo_label(), undo.as_deref());
+            assert_eq!(b.doc.redo_label(), redo.as_deref());
+            assert_eq!(
+                b.doc.to_json_with_marker(end),
+                original_end,
+                "transaction={transaction} held={held}: wrong marker save side"
+            );
+            assert_eq!(b.doc.recovery_state(Some(end)).to_json(), original_recovery);
+            b.doc.set_temporary_marker(end).unwrap();
+            assert_eq!(b.doc.marker_entries(), if held { 1 } else { 2 });
+            assert_eq!(b.doc.revision(), revision);
+            assert_eq!(b.doc.to_json(), original_end);
+            assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        }
+    }
+}
+
+#[test]
+fn fuse720_checkpoint_restores_ongoing_undo_grouping() {
+    for transaction in [false, true] {
+        for grouped in [false, true] {
+            let mut b = block();
+            let mut control = block();
+            for doc in [&mut b.doc, &mut control.doc] {
+                if grouped {
+                    doc.merge_undo_as_made(Some((doc.undo_depth(), "Keep working")));
+                }
+                doc.set_parameter("d1", 60.0).unwrap();
+                doc.set_parameter("d2", 45.0).unwrap();
+            }
+            let before = b.doc.to_json();
+            let revision = b.doc.revision();
+            let depth = b.doc.undo_depth();
+            let disturb = |doc: &mut Document<MockKernel>| {
+                if grouped {
+                    doc.merge_undo_as_made(None);
+                } else {
+                    doc.merge_undo_as_made(Some((doc.undo_depth(), "Discarded work")));
+                }
+                doc.set_parameter("d1", 100.0).unwrap();
+                doc.set_parameter("d3", 30.0).unwrap();
+            };
+            if transaction {
+                let result = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                    disturb(doc);
+                    Err(ModelError::Cancelled)
+                });
+                assert_eq!(result, Err(ModelError::Cancelled));
+            } else {
+                let token = b.doc.begin_command().unwrap();
+                disturb(&mut b.doc);
+                b.doc.restore_command(&token).unwrap();
+                b.doc.discard_command(&token).unwrap();
+            }
+            assert_eq!(b.doc.to_json(), before);
+            assert_eq!((b.doc.revision(), b.doc.undo_depth()), (revision, depth));
+            assert_eq!(b.doc.undo_label(), control.doc.undo_label());
+            for doc in [&mut b.doc, &mut control.doc] {
+                doc.set_parameter("d1", 80.0).unwrap();
+                doc.set_parameter("d2", 55.0).unwrap();
+                doc.set_parameter("d3", 37.0).unwrap();
+                doc.merge_undo_as_made(None);
+            }
+            assert_eq!(b.doc.to_json(), control.doc.to_json());
+            assert_eq!(
+                b.doc.undo_depth(),
+                control.doc.undo_depth(),
+                "transaction={transaction} grouped={grouped}: leaked history grouping"
+            );
+            assert_eq!(b.history(b.body), control.history(control.body));
+            let final_state = b.doc.to_json();
+            let final_depth = b.doc.undo_depth();
+            // Compare every history step, not simply the last label or count.
+            for _ in 0..final_depth {
+                assert_eq!(b.doc.undo(), control.doc.undo());
+                assert_eq!(b.doc.to_json(), control.doc.to_json());
+                assert_eq!(b.doc.redo_label(), control.doc.redo_label());
+            }
+            for _ in 0..final_depth {
+                assert_eq!(b.doc.redo(), control.doc.redo());
+                assert_eq!(b.doc.to_json(), control.doc.to_json());
+            }
+            assert_eq!(b.doc.to_json(), final_state);
+            assert_eq!(b.history(b.body), control.history(control.body));
+        }
+    }
+}
+
+#[test]
+fn fuse720_abandoned_history_keeps_pending_deleted_parameter_ownership() {
+    // Deletion is split into separate commands but the UI merges the run as
+    // one. An unrelated empty redo or speculative undo must not lose the
+    // evidence that an orphaned parameter belonged to the deleted feature.
+    for interrupt in ["none", "empty redo", "checkpoint", "transaction"] {
+        for keep_user in [false, true] {
+            let mut b = block();
+            let other = b.circle_extrude("new_body", &[]);
+            b.doc
+                .set_parameter_expression("d5", "d3 / 4", None)
+                .unwrap();
+            if keep_user {
+                b.doc
+                    .add_parameter_expression("keeper", "d3 * 2", None, "")
+                    .unwrap();
+            }
+            let before = b.doc.to_json();
+            let depth = b.doc.undo_depth();
+            let count = b.doc.parameters().len();
+            b.doc.delete_feature(b.extrude, false).unwrap();
+            let orphan = b.doc.parameters().find("d3").unwrap();
+            assert_eq!(b.doc.parameters().owner(orphan), None);
+            assert_eq!(b.doc.parameters().get(orphan).unwrap().value(), 20.0);
+            let intermediate = b.doc.to_json();
+            let revision = b.doc.revision();
+            let intermediate_depth = b.doc.undo_depth();
+            let undo = b.doc.undo_label().map(str::to_owned);
+
+            match interrupt {
+                "none" => (),
+                "empty redo" => assert_eq!(b.doc.try_redo().unwrap(), None),
+                "checkpoint" => {
+                    let token = b.doc.begin_command().unwrap();
+                    assert!(b.doc.try_undo().unwrap().is_some());
+                    assert!(b
+                        .doc
+                        .parameters()
+                        .owner(b.doc.parameters().find("d3").unwrap())
+                        .is_some());
+                    b.doc.restore_command(&token).unwrap();
+                    b.doc.discard_command(&token).unwrap();
+                }
+                "transaction" => {
+                    let result = b.doc.all_or_nothing(|doc| -> Result<(), ModelError> {
+                        assert!(doc.try_undo().unwrap().is_some());
+                        Err(ModelError::Cancelled)
+                    });
+                    assert_eq!(result, Err(ModelError::Cancelled));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(b.doc.to_json(), intermediate, "{interrupt}");
+            assert_eq!(
+                (b.doc.revision(), b.doc.undo_depth()),
+                (revision, intermediate_depth)
+            );
+            assert_eq!(b.doc.undo_label(), undo.as_deref());
+            assert_eq!(b.doc.redo_label(), None);
+            b.doc.delete_feature(other, false).unwrap();
+            b.doc.merge_undo(depth, "Delete both");
+            assert_eq!(
+                b.doc.parameters().find("d3").is_some(),
+                keep_user,
+                "{interrupt}"
+            );
+            assert!(b.doc.parameters().find("d5").is_none());
+            if keep_user {
+                assert_eq!(
+                    b.doc
+                        .parameters()
+                        .get(b.doc.parameters().find("keeper").unwrap())
+                        .unwrap()
+                        .value(),
+                    40.0
+                );
+                assert_eq!(
+                    b.doc
+                        .parameters()
+                        .get(b.doc.parameters().find("d3").unwrap())
+                        .unwrap()
+                        .value(),
+                    20.0
+                );
+            }
+            assert_eq!(
+                b.doc.parameters().len(),
+                count - if keep_user { 1 } else { 2 }
+            );
+            assert_eq!(b.doc.undo_depth(), depth + 1);
+            let after = b.doc.to_json();
+            assert_eq!(b.doc.try_undo().unwrap().as_deref(), Some("Delete both"));
+            assert_eq!(b.doc.to_json(), before);
+            assert_eq!(b.doc.try_redo().unwrap().as_deref(), Some("Delete both"));
+            assert_eq!(b.doc.to_json(), after);
+        }
+    }
+}
 // Revisions and the saved state (P8).
 #[test]
 fn revisions_tell_the_saved_state_through_undo_and_redo() {
@@ -1060,11 +1430,10 @@ fn several_features_are_suppressed_in_one_step() {
     assert_eq!(b.doc.undo_label(), Some("Unsuppress 2 features"));
     b.doc.set_suppressed_many(&[cut], true).unwrap();
     assert_eq!(b.doc.undo_label(), Some("Suppress Extrude2"));
-    assert!(
-        b.doc
-            .set_suppressed_many(&[fillet, FeatureUid(99)], true)
-            .is_err()
-    );
+    assert!(b
+        .doc
+        .set_suppressed_many(&[fillet, FeatureUid(99)], true)
+        .is_err());
     assert_eq!(b.status(fillet), FeatureStatus::Ok);
 }
 
@@ -1079,8 +1448,8 @@ fn several_features_are_suppressed_in_one_step() {
 fn a_recompute_stops_where_a_feature_that_must_build_fails() {
     use std::sync::Arc;
 
-    use crate::RecomputeMonitor;
     use crate::monitor::MUST_BUILD_FAILED;
+    use crate::RecomputeMonitor;
 
     let mut b = block();
     let corner1 = corner(b.extrude, 1, 1);
@@ -1137,8 +1506,8 @@ fn a_recompute_stops_where_an_evaluation_runs_past_its_time() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crate::RecomputeMonitor;
     use crate::monitor::EVALUATION_TOO_LONG;
+    use crate::RecomputeMonitor;
 
     let mut b = block();
     let corner1 = corner(b.extrude, 1, 1);
@@ -1184,4 +1553,390 @@ fn a_recompute_stops_where_an_evaluation_runs_past_its_time() {
     assert_eq!(monitor.cancel_reason(), None);
     assert_eq!(b.status(fillet), FeatureStatus::Ok);
     assert_eq!(b.status(cut), FeatureStatus::Ok);
+}
+
+#[test]
+fn fuse720_full_rebuild_invalidates_preview_without_editing_history() {
+    use crate::RecomputeMonitor;
+    use std::sync::Arc;
+
+    let mut b = block();
+    b.doc.mark_saved();
+    b.doc.set_parameter("d3", 35.0).unwrap();
+    b.doc.undo().unwrap();
+    let original = b.doc.to_json();
+    let revision = b.doc.revision();
+    let depth = b.doc.undo_depth();
+    let undo = b.doc.undo_label().map(str::to_owned);
+    let redo = b.doc.redo_label().map(str::to_owned);
+    let committed = b.history(b.body);
+    let good = extrude(b.sketch, &[&b.region], 25.0, "new_body", &[]);
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+
+    // A stopped rebuild never replaced the committed geometry or its preview.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.cancel();
+    b.doc.set_monitor(Some(monitor));
+    assert!(matches!(
+        b.doc.try_recompute_all(),
+        Err(ModelError::Cancelled)
+    ));
+    b.doc.set_monitor(None);
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+    assert_eq!(b.doc.to_json(), original);
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+
+    let (stats, changed) = b.doc.try_recompute_all().unwrap();
+    assert!(
+        !changed,
+        "a cache rebuild need not allocate a definition revision"
+    );
+    assert!(stats.evaluated.contains(&b.extrude));
+    assert_eq!(b.doc.to_json(), original);
+    assert_eq!(b.doc.revision(), revision);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.doc.undo_label(), undo.as_deref());
+    assert_eq!(b.doc.redo_label(), redo.as_deref());
+    assert_eq!(b.history(b.body), committed);
+    assert!(
+        b.doc.preview_feature().is_none(),
+        "discard pre-rebuild definition"
+    );
+    assert!(
+        b.doc.preview_body(b.body).is_none(),
+        "discard pre-rebuild shape"
+    );
+    assert!(b.doc.preview_tool().is_none(), "discard pre-rebuild tool");
+
+    // The same authored edit can be explicitly previewed and committed again.
+    assert_eq!(
+        b.doc.preview_edit(b.extrude, &good).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert_eq!(
+        b.doc.preview_body(b.body).unwrap().history,
+        "prism(F2:0..25)"
+    );
+    b.doc.edit_feature(b.extrude, &good).unwrap();
+    assert_eq!(b.history(b.body), "prism(F2:0..25)");
+    assert!(b.doc.preview_feature().is_none());
+}
+
+#[test]
+fn fuse720_full_rebuild_failure_retires_old_successful_preview() {
+    let mut b = block();
+    let edge = corner(b.extrude, 1, 1);
+    let fillet = b.fillet(&[&edge], 2.0);
+    let edit = def(json!({"type": "fillet", "body": b.body, "edges": [edge], "radius": 3.0}));
+    assert_eq!(
+        b.doc.preview_edit(fillet, &edit).unwrap().status,
+        FeatureStatus::Ok
+    );
+    assert!(b.doc.preview_body(b.body).is_some());
+
+    // A forced fresh evaluation discovers a failed kernel operation that
+    // the warm preview had evaluated successfully before the rebuild.
+    b.doc.kernel().fail.borrow_mut().insert("fillet");
+    b.doc.try_recompute_all().unwrap();
+    assert!(matches!(b.status(fillet), FeatureStatus::Failed(_)));
+    assert!(
+        b.doc.preview_feature().is_none(),
+        "cannot advertise prior success after upstream failure"
+    );
+    assert!(b.doc.preview_body(b.body).is_none());
+    assert!(b.doc.preview_tool().is_none());
+
+    b.doc.kernel().fail.borrow_mut().remove("fillet");
+    b.doc.try_recompute_all().unwrap();
+    assert_eq!(b.status(fillet), FeatureStatus::Ok);
+    assert_eq!(
+        b.doc.preview_edit(fillet, &edit).unwrap().status,
+        FeatureStatus::Ok
+    );
+}
+
+#[test]
+fn fuse720_rollback_keeps_saved_feature_and_parameter_ids_after_reopen() {
+    use crate::file::FileFormat;
+    let mut b = block();
+    let root = crate::testing::unique_temp_dir("fuse720-rollback-saved-ids");
+    let intermediate = root.join("intermediate.mitcad");
+    let recovered = root.join("recovered.mitcad");
+    b.doc.set_parameter("d3", 25.0).unwrap();
+    b.doc.set_parameter("d3", 30.0).unwrap();
+    b.doc.undo().unwrap();
+    let start_revision = b.doc.revision();
+    let start_depth = b.doc.undo_depth();
+    let start_redo = b.doc.redo_label().map(str::to_owned);
+    let start = b.doc.command_start();
+    let old_feature = b.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    b.doc.add_parameter("exported", 2.0, "").unwrap();
+    let old_parameter = b.doc.parameters().find("exported").unwrap();
+    b.doc.save_file(&intermediate, FileFormat::Single).unwrap();
+    b.doc.mark_saved();
+    let published = Document::load_design(&intermediate, MockKernel::default()).unwrap();
+    assert!(published.feature(old_feature).is_some());
+    assert_eq!(published.parameters().find("exported"), Some(old_parameter));
+    b.doc.back_to_start(start).unwrap();
+    assert_eq!(b.doc.revision(), start_revision);
+    assert_eq!(b.doc.undo_depth(), start_depth);
+    assert_eq!(b.doc.redo_label(), start_redo.as_deref());
+    assert!(b.doc.is_modified());
+    assert_eq!(b.history(b.body), "prism(F2:0..25)");
+    assert!(b.doc.feature(old_feature).is_none());
+    assert!(b.doc.parameters().find("exported").is_none());
+    b.doc.save_file(&recovered, FileFormat::Single).unwrap();
+    let mut reopened = Document::load_design(&recovered, MockKernel::default()).unwrap();
+    let new_feature = reopened.add_sketch(SketchPlane::Xy).unwrap().uid;
+    reopened.add_parameter("replacement", 3.0, "").unwrap();
+    let new_parameter = reopened.parameters().find("replacement").unwrap();
+    println!(
+        "feature {:?} -> {:?}; parameter {:?} -> {:?}",
+        old_feature, new_feature, old_parameter, new_parameter
+    );
+    let _ = std::fs::remove_file(intermediate);
+    let _ = std::fs::remove_file(recovered);
+    let _ = std::fs::remove_dir(root);
+    assert!(
+        new_feature.0 > old_feature.0,
+        "reused a published feature identity"
+    );
+    assert!(
+        new_parameter.raw() > old_parameter.raw(),
+        "reused a published parameter identity"
+    );
+}
+
+#[test]
+fn fuse720_saved_observation_rollback_keeps_real_intermediate_save() {
+    use crate::file::FileFormat;
+    // Cover the detached ordinary command start and the retained frontend
+    // checkpoint separately: neither can undo an already completed file save.
+    for frontend in [false, true] {
+        let mut b = block();
+        let root = crate::testing::unique_temp_dir("fuse720-save-observation-intermediate");
+        let path = root.join("design.mitcad");
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        let start_revision = b.doc.revision();
+        let start_depth = b.doc.undo_depth();
+        let start = (!frontend).then(|| b.doc.command_start());
+        let token = frontend.then(|| b.doc.begin_command().unwrap());
+
+        b.doc.set_parameter("d3", 35.0).unwrap();
+        let published_revision = b.doc.revision();
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        assert!(!b.doc.is_modified());
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            35.0
+        );
+
+        if let Some(token) = token.as_deref() {
+            b.doc.restore_command(token).unwrap();
+        } else {
+            b.doc.back_to_start(start.unwrap()).unwrap();
+        }
+        assert_eq!(b.doc.revision(), start_revision);
+        assert_eq!(b.doc.undo_depth(), start_depth);
+        assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        assert_ne!(b.doc.revision(), published_revision);
+        let dirty = b.doc.is_modified();
+        // Restoring the command does not change the already-written file.
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            35.0
+        );
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        assert!(!b.doc.is_modified());
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            20.0
+        );
+        if let Some(token) = token.as_deref() {
+            b.doc.set_parameter("d3", 40.0).unwrap();
+            b.doc.restore_command(token).unwrap();
+            assert!(
+                !b.doc.is_modified(),
+                "repeated restore of the newly saved state must be clean"
+            );
+            b.doc.discard_command(token).unwrap();
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(root);
+        println!("frontend={frontend}; earlier state dirty after intermediate save: {dirty}");
+        assert!(dirty, "restored clean status even though disk is newer");
+    }
+}
+
+#[test]
+fn fuse720_saved_observation_rollback_recognizes_checkpoint_saved_later() {
+    use crate::file::FileFormat;
+    for frontend in [false, true] {
+        let mut b = block();
+        assert!(b.doc.is_modified());
+        let root = crate::testing::unique_temp_dir("fuse720-save-observation-checkpoint");
+        let path = root.join("design.mitcad");
+        let start = (!frontend).then(|| b.doc.command_start());
+        let token = frontend.then(|| b.doc.begin_command().unwrap());
+        let revision = b.doc.revision();
+        b.doc.save_file(&path, FileFormat::Single).unwrap();
+        b.doc.mark_saved();
+        b.doc.set_parameter("d3", 45.0).unwrap();
+        if let Some(token) = token.as_deref() {
+            b.doc.restore_command(token).unwrap();
+            b.doc.discard_command(token).unwrap();
+        } else {
+            b.doc.back_to_start(start.unwrap()).unwrap();
+        }
+        assert_eq!(b.doc.revision(), revision);
+        assert_eq!(b.history(b.body), "prism(F2:0..20)");
+        let disk = Document::load_design(&path, MockKernel::default()).unwrap();
+        assert_eq!(
+            disk.parameters()
+                .get(disk.parameters().find("d3").unwrap())
+                .unwrap()
+                .value(),
+            20.0
+        );
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(root);
+        assert!(
+            !b.doc.is_modified(),
+            "checkpoint was actually saved after it was taken"
+        );
+
+        // No explicit save during an ordinary command: retain the original
+        // saved status, both clean and dirty, as before.
+        for initially_clean in [false, true] {
+            let mut control = block();
+            if initially_clean {
+                control.doc.mark_saved();
+            }
+            let start = control.doc.command_start();
+            control.doc.set_parameter("d3", 45.0).unwrap();
+            control.doc.back_to_start(start).unwrap();
+            assert_eq!(control.doc.is_modified(), !initially_clean);
+        }
+    }
+}
+
+#[test]
+fn fuse720_retained_command_token_cannot_target_another_document() {
+    // Exercise all three wrong-target paths independently: an unsuccessful
+    // abandon must not consume an unrelated retained checkpoint either.
+    for action in ["restore", "discard", "abandon"] {
+        let mut left = block();
+        let mut right = block();
+        left.doc.set_parameter("d3", 25.0).unwrap();
+        right.doc.set_parameter("d3", 30.0).unwrap();
+        left.doc.mark_saved();
+        right.doc.mark_saved();
+        let left_token = left.doc.begin_command().unwrap();
+        let right_token = right.doc.begin_command().unwrap();
+        left.doc.set_parameter("d3", 40.0).unwrap();
+        right.doc.set_parameter("d3", 45.0).unwrap();
+        let revision = right.doc.revision();
+        let depth = right.doc.undo_depth();
+        let recomputes = right.doc.recomputes;
+        let result = match action {
+            "restore" => right.doc.restore_command(&left_token),
+            "discard" => right.doc.discard_command(&left_token),
+            "abandon" => right.doc.abandon_command(&left_token),
+            _ => unreachable!(),
+        };
+        assert!(result.is_err(), "wrong-document {action} was accepted");
+        assert_ne!(left_token, right_token);
+        assert_eq!(right.doc.revision(), revision);
+        assert_eq!(right.doc.undo_depth(), depth);
+        assert_eq!(right.doc.recomputes, recomputes);
+        assert!(right.doc.is_modified());
+        assert_eq!(right.history(right.body), "prism(F2:0..45)");
+        right.doc.restore_command(&right_token).unwrap();
+        right.doc.discard_command(&right_token).unwrap();
+        assert_eq!(right.history(right.body), "prism(F2:0..30)");
+        assert!(!right.doc.is_modified());
+        left.doc.restore_command(&left_token).unwrap();
+        left.doc.discard_command(&left_token).unwrap();
+        assert_eq!(left.history(left.body), "prism(F2:0..25)");
+    }
+}
+
+#[test]
+fn fuse720_value_checkpoint_cannot_transplant_another_document() {
+    let mut left = block();
+    let mut right = block();
+    left.doc.set_parameter("d3", 25.0).unwrap();
+    right.doc.set_parameter("d3", 35.0).unwrap();
+    right.doc.set_parameter("d3", 45.0).unwrap();
+    right.doc.undo().unwrap();
+    right.doc.mark_saved();
+    let legal = right.doc.command_start();
+    let foreign = left.doc.command_start();
+    let revision = right.doc.revision();
+    let depth = right.doc.undo_depth();
+    let redo = right.doc.redo_label().map(str::to_owned);
+    let recomputes = right.doc.recomputes;
+    assert!(right.doc.back_to_start(foreign).is_err());
+    assert_eq!(right.doc.revision(), revision);
+    assert_eq!(right.doc.undo_depth(), depth);
+    assert_eq!(right.doc.redo_label(), redo.as_deref());
+    assert_eq!(right.doc.recomputes, recomputes);
+    assert!(!right.doc.is_modified());
+    assert_eq!(right.history(right.body), "prism(F2:0..35)");
+    right.doc.set_parameter("d3", 60.0).unwrap();
+    right.doc.back_to_start(legal).unwrap();
+    assert_eq!(right.history(right.body), "prism(F2:0..35)");
+    assert_eq!(right.doc.redo_label(), redo.as_deref());
+    assert!(!right.doc.is_modified());
+}
+
+#[test]
+fn fuse720_checkpoint_ownership_is_not_shared_with_a_fork() {
+    let mut original = block();
+    let original_start = original.doc.command_start();
+    let original_token = original.doc.begin_command().unwrap();
+    let mut fork = original.doc.fork().unwrap();
+    let fork_token = fork.begin_command().unwrap();
+    let fork_start = fork.command_start();
+    fork.set_parameter("d3", 70.0).unwrap();
+    let fork_revision = fork.revision();
+    assert!(fork.back_to_start(original_start).is_err());
+    assert!(fork.restore_command(&original_token).is_err());
+    assert!(original.doc.back_to_start(fork_start).is_err());
+    assert_eq!(fork.revision(), fork_revision);
+    assert_ne!(original_token, fork_token);
+    let distance = fork.parameters().find("d3").unwrap();
+    assert_eq!(fork.parameters().get(distance).unwrap().value(), 70.0);
+    fork.restore_command(&fork_token).unwrap();
+    fork.discard_command(&fork_token).unwrap();
+    assert_eq!(fork.parameters().get(distance).unwrap().value(), 20.0);
+    original.doc.restore_command(&original_token).unwrap();
+    original.doc.discard_command(&original_token).unwrap();
+    assert_eq!(original.history(original.body), "prism(F2:0..20)");
 }

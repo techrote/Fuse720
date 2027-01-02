@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "BrowserController.hpp"
+#include "BrowserFeaturePlacements.hpp"
 #include "framework/BusyTurns.hpp"
 #include "framework/ModelMessages.hpp"
 
@@ -718,6 +719,7 @@ BrowserController::BrowserController(DocumentHost& host, QWidget* window)
   connect(m_timeline, &TimelineWidget::searchStarted, this, [this] {
     m_searchItems = m_shownItems;
     m_searchFeatures = m_shownFeatures;
+    m_searchFeaturePlacements = m_shownFeaturePlacements;
   });
   follow(m_timeline, &TimelineWidget::searchRestored, &BrowserController::restoreSearchSelection);
   // The fx badges show their bindings cards (mitcad#862); not while a job
@@ -929,6 +931,8 @@ void BrowserController::designOpened(const DesignFolds& folds) {
   closeDependencies(); // the design before's (mitcad#6964)
   m_shown = false; // rebuilt, also when it reads as the design before did
   m_activationFollow.designOpened(); // its first refresh is no switch (mitcad#3417)
+  m_shownFeaturePlacements.clear();
+  m_searchFeaturePlacements.clear();
   m_browser->designOpened(folds.rows);
   m_timeline->designOpened(folds.groups, folds.openMountSets, folds.openMounts);
 }
@@ -948,9 +952,11 @@ void BrowserController::showSelection(const Selection& items) {
   // view) does not.
   if (m_picking) {
     m_shownFeatures = m_pickedFeatures;
+    m_shownFeaturePlacements = m_pickedFeaturePlacements;
     m_shownFromRows = true;
   } else if (items != m_shownItems) {
     m_shownFeatures.clear();
+    m_shownFeaturePlacements.clear();
     m_shownFromRows = false;
     m_timeline->dropSelectedEntry(); // the entry of what was picked before (mitcad#6671)
   }
@@ -968,7 +974,8 @@ void BrowserController::showSelection(const Selection& items) {
   // without a view item (mitcad#1094, mitcad#1358): only a command's input
   // or a pending plane pick clears it.
   const bool fromTree = m_picking && m_fromTree;
-  m_browser->showSelection(items, m_shownFeatures, !fromTree, fromTree && m_host.canChangeModel(true));
+  m_browser->showSelection(items, m_shownFeatures, !fromTree, fromTree && m_host.canChangeModel(true),
+                           m_shownFeaturePlacements);
   showOwners(m_shownFromRows ? Selection() : items, !fromTree);
 }
 
@@ -7304,7 +7311,7 @@ QStringList BrowserController::notTakenAsFeatures(const QStringList& uids) const
   return shown;
 }
 
-Selection BrowserController::featureItems(const QStringList& uids) const {
+Selection BrowserController::featureItems(const QStringList& uids, const BrowserFeaturePlacements& featurePlacements) const {
   Selection items;
   const auto add = [&items](const SelectionItem& item) {
     if (item.isValid() && !items.contains(item)) {
@@ -7345,6 +7352,7 @@ Selection BrowserController::featureItems(const QStringList& uids) const {
     }
     bool body = false;
     for (const BrowserNode& node : m_browser->nodesOfFeature(uid)) {
+      if (!browserFeaturePlacementMatches(featurePlacements, uid, node.occurrence)) continue;
       body = body || node.type == BrowserNode::Type::Body;
       add(node.item());
     }
@@ -7356,13 +7364,15 @@ Selection BrowserController::featureItems(const QStringList& uids) const {
   return items;
 }
 
-void BrowserController::pick(const Selection& items, const QStringList& features) {
+void BrowserController::pick(const Selection& items, const QStringList& features, const BrowserFeaturePlacements& featurePlacements) {
   // The main window shows the selection here at once (showSelection).
   m_picking = true;
   m_pickedFeatures = features;
+  m_pickedFeaturePlacements = featurePlacements;
   m_host.pickItems(items);
   m_picking = false;
   m_pickedFeatures.clear();
+  m_pickedFeaturePlacements.clear();
 }
 
 void BrowserController::deleteFeature(const QString& uid) {
@@ -7919,16 +7929,32 @@ void BrowserController::pickRowsOfTree(const Selection& items, const QStringList
     pick(items, QStringList());
     return;
   }
-  // A feature row selects what the feature's cell in the timeline does.
+  // A feature's timeline cell is definition-wide, but an ordinary
+  // Browser row of a body-producing feature names a particular placement.
+  // Preserve the exact selected row paths; do not synthesize sibling
+  // occurrences and then mistake their feature rows for the user's pick.
+  BrowserFeaturePlacements placements;
+  if (m_host.canChangeModel(false)) {
+    QVector<BrowserNode> rows = m_browser->selectedNodes();
+    const QVector<BrowserNode> selected = rows;
+    for (const BrowserNode& row : selected) {
+      if (row.type == BrowserNode::Type::SelectionSet)
+        rows += m_browser->setMemberNodes(row.uid);
+    }
+    QVector<BrowserNode> outputs;
+    for (const QString& uid : features)
+      outputs += m_browser->nodesOfFeature(uid);
+    placements = selectedBrowserFeaturePlacements(rows, outputs);
+  }
   Selection all = items;
   QSet<SelectionItem> taken(items.cbegin(), items.cend());
-  for (const SelectionItem& item : featureItems(features)) {
+  for (const SelectionItem& item : featureItems(features, placements)) {
     if (!taken.contains(item)) {
       taken.insert(item);
       all.append(item);
     }
   }
-  pick(all, features);
+  pick(all, features, placements);
 }
 
 void BrowserController::renameClicked(const BrowserNode& node) {
@@ -7980,7 +8006,7 @@ void BrowserController::restoreSearchSelection() {
   if (!m_host.canChangeModel()) {
     return;
   }
-  pick(m_searchItems, m_searchFeatures);
+  pick(m_searchItems, m_searchFeatures, m_searchFeaturePlacements);
   qDebug().noquote() << QStringLiteral("Selection restored after the timeline search: %1 item(s)")
                             .arg(m_searchItems.size());
 }

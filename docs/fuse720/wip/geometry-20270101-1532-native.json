@@ -1,0 +1,39 @@
+{
+  "repository": "techrote/Fuse720",
+  "base": "78a31e968735e4306bb12fd59828118a17c96b17",
+  "host": "XeonRig",
+  "scope": "Native dedicated sweep-point-tips bundle using pinned OCCT8.0.1 MSVC, exact source overrides and prior compatible library; no full app build",
+  "baseline": {
+    "exit": 1,
+    "focused_pass": 38,
+    "focused_fail": 4,
+    "log": "test_sweep_point_tips.cpp\nnative_pointed_main.cpp\nGenerating Code...\n   Creating library native_pointed_base.lib and object native_pointed_base.exp\ntest_sweep_point_tips.cpp:311: check failed: refuse(\"pointed second-only rail\", rail2, \"takes no taper, end scale, guide rail or guide surfaces\")\ntest_sweep_point_tips.cpp:319: check failed: refuse(\"pointed fixed + Frenet\", mixed, \"a fixed binormal\")\ntest_sweep_point_tips.cpp:323: check failed: refuse(\"pointed fixed + auxiliary\", mixed, \"a fixed binormal\")\ntest_sweep_point_tips.cpp:327: check failed: refuse(\"pointed fixed + constant binormal\", mixed, \"a fixed binormal\")\n4 check(s) failed\npointed pyramid: volume 240.000000000, tip 0.000000000\npointed second-only rail: unexpectedly built volume 240.000000000\nafter rail refusal: volume 240.000000000, tip 0.000000000\npointed fixed-only: volume 240.000000000, tip 0.000000000\npointed fixed + Frenet: unexpectedly built volume 240.000000000\nafter Frenet refusal: volume 240.000000000, tip 0.000000000\npointed fixed + auxiliary: unexpectedly built volume 240.000000000\nafter auxiliary refusal: volume 240.000000000, tip 0.000000000\npointed fixed + constant binormal: unexpectedly built volume 240.000000000\nafter constant-binormal refusal: volume 240.000000000, tip 0.000000000\nplain second-only rail: refused a second guide rail needs a first one\nplain fixed + constant binormal: refused unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed binormal or parallel orientation\n",
+    "log_sha256": "75643a9cdf99ae607791500d1a184bec1402c5d39ecf025f6d26e891230bdd4f"
+  },
+  "candidate": {
+    "exit": 0,
+    "focused_pass": 42,
+    "focused_fail": 0,
+    "full_dedicated_bundle": "PASS",
+    "log": "path_sweep.cpp\n   Creating library native_pointed_candidate.lib and object native_pointed_candidate.exp\ncircle to both ends: volume 2617.9935 (0.3333 of the prism), tips 0.000000 0.000000\ntwisted square to both ends: volume 1200.0000 (0.3333 of the prism), tips 0.000000 0.000000\ncircle at the start to the end: volume 2617.9938 (0.3333 of the prism), tips 0.000000 0.000000\npointed pyramid: volume 240.000000000, tip 0.000000000\npointed second-only rail: refused a sweep to a point takes no taper, end scale, guide rail or guide surfaces: the point sizes the profile\nafter rail refusal: volume 240.000000000, tip 0.000000000\npointed fixed-only: volume 240.000000000, tip 0.000000000\npointed fixed + Frenet: refused unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed binormal or parallel orientation\nafter Frenet refusal: volume 240.000000000, tip 0.000000000\npointed fixed + auxiliary: refused unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed binormal or parallel orientation\nafter auxiliary refusal: volume 240.000000000, tip 0.000000000\npointed fixed + constant binormal: refused unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed binormal or parallel orientation\nafter constant-binormal refusal: volume 240.000000000, tip 0.000000000\nplain second-only rail: refused a second guide rail needs a first one\nplain fixed + constant binormal: refused unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed binormal or parallel orientation\nloft point, circle, point along the arc: volume 4188.7906, tips 0.000000 0.000000\nsweep point tips: all checks passed\n",
+    "log_sha256": "76202e838ebeb84051e87f3ddebf7f2efa0dc3d133b0e3c9dd78279a26fb1ff6"
+  },
+  "artifacts": {
+    "native_pointed_base.exe": "90e3e953e103a190b139bad7b8da953759a5e478fc09566fec1cac0538c6ce9c",
+    "native_pointed_candidate.exe": "98c8ee2cb0f39e670df1f94845a5ca19ab3e4a227d59c823bb411cbeab5a5a0c",
+    "path_sweep.obj": "f2c0a8bbb0bdb2399b15f76cc491fcc45306dfcbb80530f3b06076171465f403",
+    "test_sweep_point_tips.obj": "a2d8ae80409570949b1c26e7726cfc5d4ab0780ab4bf55f55fd448f62004f5f2",
+    "profile.obj": "0cc12ae9bb7450c90690ec030f9b6ef2eb83e2e334411ca2bd907483edbdad1f",
+    "transform.obj": "3b81fa8430a909bd8dc9be5ffb28591ac7a4a94ed8239e23a5b71852e448f87c"
+  },
+  "dep_sources": {
+    "path_sweep": "15f75cfc8a869d5fb92b213e7738d6123656a8ec",
+    "header": "0874b4de309a01e8776246028b393f86f0d062dd",
+    "profile": "d30aeb8bbee0783a51b9131be9da73d57d8a5b35",
+    "transform": "b6a0ac9b28803aafafc9060ec86b337dfd3f4059"
+  },
+  "notes": [
+    "Baseline exact path_sweep preimage in retained geometry object/lib, candidate explicit changed C++ source. Both link same exact current profile and transform object overrides.",
+    "Candidate initial standalone compilation without /permissive- gave pre-existing C3493 kSameLine; used existing pinned CMake /permissive- flag, no source workaround. Focused bundle only, no broad solver/model/UI qualification."
+  ]
+}

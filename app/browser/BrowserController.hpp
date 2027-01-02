@@ -624,11 +624,11 @@ private:
   void pickRows(const Selection& items, const QStringList& features);
   void pickRowsOfTree(const Selection& items, const QStringList& features);
   // Selects the items; the browser shows the rows of these features too.
-  void pick(const Selection& items, const QStringList& features);
+  void pick(const Selection& items, const QStringList& features, const BrowserFeaturePlacements& featurePlacements = {});
   // What selecting features selects: their sketches, datums or bodies, or
   // the features themselves (a command whose active input takes that
   // feature; one that made no body).
-  Selection featureItems(const QStringList& uids) const;
+  Selection featureItems(const QStringList& uids, const BrowserFeaturePlacements& featurePlacements = {}) const;
   // The item of a feature itself: an Intersection Curve's is its curve
   // (featureCurveItem, mitcad#1417).
   SelectionItem featureItem(const QString& uid) const;
@@ -1220,9 +1220,11 @@ private:
   bool m_picking = false;
   bool m_fromTree = false; // the pick came from the browser's rows (mitcad#318)
   QStringList m_pickedFeatures;
+  BrowserFeaturePlacements m_pickedFeaturePlacements;
   // The selection shown in the browser, and the features whose rows show it.
   Selection m_shownItems;
   QStringList m_shownFeatures;
+  BrowserFeaturePlacements m_shownFeaturePlacements;
   // The owners' marks (mitcad#1704): the selection shown came from the
   // browser's rows or the timeline (no marks), as decided when it was
   // first shown; and the marks for a selection.
@@ -1239,6 +1241,7 @@ private:
   // What was selected when the timeline's search began (mitcad#179).
   Selection m_searchItems;
   QStringList m_searchFeatures;
+  BrowserFeaturePlacements m_searchFeaturePlacements;
   QString m_loggedFailures;
   QString m_loggedWarnings;
   QString m_loggedBadge; // the warnings badge (mitcad#170)

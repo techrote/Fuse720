@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.22)
+project(Fuse720RunnableSearchWitness LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(fuse720_runnable_search main.cpp)
+target_link_libraries(fuse720_runnable_search PRIVATE Qt6::Widgets)
+enable_testing()
+add_test(NAME fuse720_runnable_search COMMAND fuse720_runnable_search)
+set_tests_properties(fuse720_runnable_search PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

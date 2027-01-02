@@ -24,6 +24,8 @@
 #include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Lin.hxx>
 #include <TopoDS.hxx>
 
@@ -143,11 +145,42 @@ AxisSides axis_sides(const TopoDS_Face& face, const gp_Pln& plane, const gp_Ax1&
   sides.high = -std::numeric_limits<double>::infinity();
   for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
     const BRepAdaptor_Curve curve(TopoDS::Edge(e.Current()));
-    for (int i = 0; i <= 16; ++i) {
-      const double t = curve.FirstParameter() + (curve.LastParameter() - curve.FirstParameter()) * i / 16.0;
+    const auto collect = [&](double t) {
       const double side = gp_Vec(axis.Location(), curve.Value(t)).Dot(across);
       sides.low = std::min(sides.low, side);
       sides.high = std::max(sides.high, side);
+    };
+    const double first = curve.FirstParameter(), last = curve.LastParameter();
+    // A conic's projected reach is A cos(t) + B sin(t) plus its centre.
+    // Sampling 16 intervals misses a shallow axis crossing between samples.
+    // Evaluate exact stationary parameters of the *trimmed* conic, not the
+    // whole underlying ellipse/circle (which may extend outside the profile).
+    if (curve.GetType() == GeomAbs_Circle || curve.GetType() == GeomAbs_Ellipse) {
+      double a = 0, b = 0;
+      if (curve.GetType() == GeomAbs_Circle) {
+        const gp_Circ circle = curve.Circle();
+        a = circle.Radius() * across.Dot(gp_Vec(circle.XAxis().Direction()));
+        b = circle.Radius() * across.Dot(gp_Vec(circle.YAxis().Direction()));
+      } else {
+        const gp_Elips ellipse = curve.Ellipse();
+        a = ellipse.MajorRadius() * across.Dot(gp_Vec(ellipse.XAxis().Direction()));
+        b = ellipse.MinorRadius() * across.Dot(gp_Vec(ellipse.YAxis().Direction()));
+      }
+      collect(first);
+      collect(last);
+      if (a != 0 || b != 0) {
+        const double extremum = std::atan2(b, a);
+        for (const double phase : {extremum, extremum + kPi}) {
+          const double t = phase + kTwoPi * std::ceil((first - phase) / kTwoPi);
+          if (t >= first && t <= last) {
+            collect(t);
+          }
+        }
+      }
+    } else {
+      for (int i = 0; i <= 16; ++i) {
+        collect(first + (last - first) * i / 16.0);
+      }
     }
   }
   if (sides.low > sides.high) {

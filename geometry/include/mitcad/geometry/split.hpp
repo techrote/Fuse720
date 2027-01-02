@@ -17,7 +17,8 @@ namespace mitcad::geometry {
 // solids. With `extend`, a face tool is extended along its surface so that
 // it cuts through the whole body (planes always are). The pieces come in
 // order of their centre along the plane's normal for a planar tool, else in
-// geometric order; fails when the tool does not divide the body. The cut
+// geometric order; fails when the tool does not divide the body (existing
+// disconnected solids alone are not a split). The cut
 // faces are named <feature>:split, after a face tool's face
 // <feature>:split(<tool face>); the body's faces keep their names. Each part
 // of a tool body (a shell, face or solid of its compound) is a tool of its

@@ -7,6 +7,7 @@
 
 #include "mitcad/geometry/profile_offset.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -16,7 +17,10 @@
 #include <string>
 #include <utility>
 
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <NCollection_List.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -193,6 +197,110 @@ Segment edge_segment(const Frame& frame, const TopoDS_Edge& edge) {
   return spline_segment(frame, spline);
 }
 
+// A set of three or more circular holes can be silently lost or returned
+// as disconnected arcs by a simultaneous planar wire offset. Construct
+// the real native union of the grown disks instead. Match each exposed
+// circle/arc to its original support (not to a nearest edge or name guess).
+// The earlier offset_area checks still control outer reach/split/refusal.
+std::vector<Loop> round_hole_union(const Frame& frame, const Region& region, double distance) {
+  std::vector<Segment> circles;
+  for (std::size_t i = 1; i < region.loops.size(); ++i) {
+    Segment circle = region.loops[i].segments.front();
+    circle.radius -= distance;
+    circles.push_back(std::move(circle));
+  }
+  const double tol = Precision::Confusion();
+  bool overlap = false;
+  for (std::size_t i = 0; i < circles.size(); ++i) {
+    for (std::size_t j = i + 1; j < circles.size(); ++j) {
+      const double separation = circles[i].center.Distance(circles[j].center);
+      const double gap = separation - circles[i].radius - circles[j].radius;
+      overlap = overlap || gap < -tol;
+      if (std::abs(gap) <= tol) {
+        throw std::invalid_argument("the inward profile offset makes two round holes touch at a point: "
+                                    "use a smaller or larger offset");
+      }
+    }
+  }
+  if (!overlap) {
+    std::vector<Loop> separated;
+    for (const Segment& circle : circles) separated.push_back(Loop{{circle}});
+    return separated;
+  }
+  TopoDS_Shape united;
+  for (const Segment& circle : circles) {
+    throw_if_cancelled();
+    Region disk;
+    disk.loops.push_back(Loop{{circle}});
+    const ProfileFace face = make_profile(frame, disk, tol);
+    if (united.IsNull()) {
+      united = face.face;
+      continue;
+    }
+    BRepAlgoAPI_Fuse fuse;
+    NCollection_List<TopoDS_Shape> arguments, tools;
+    arguments.Append(united);
+    tools.Append(face.face);
+    fuse.SetArguments(arguments);
+    fuse.SetTools(tools);
+    fuse.SetNonDestructive(true);
+    fuse.Build();
+    if (!fuse.IsDone() || fuse.HasErrors()) {
+      throw std::invalid_argument(kCannot);
+    }
+    fuse.SimplifyResult(true, true);
+    united = fuse.Shape();
+    if (united.IsNull() || !BRepCheck_Analyzer(united, true, true).IsValid()) {
+      throw std::invalid_argument(kCannot);
+    }
+  }
+  std::vector<Loop> loops;
+  for (TopExp_Explorer f(united, TopAbs_FACE); f.More(); f.Next()) {
+    const TopoDS_Face face = TopoDS::Face(f.Current());
+    const TopoDS_Wire outer = BRepTools::OuterWire(face);
+    if (outer.IsNull()) {
+      throw std::invalid_argument(kCannot);
+    }
+    for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+      if (!w.Current().IsSame(outer)) {
+        // A ring of merged voids encloses a disconnected island of material.
+        // It is not another hole to subtract from the main sketch region.
+        throw std::invalid_argument(kSplit);
+      }
+    }
+    Loop loop;
+    for (BRepTools_WireExplorer e(outer); e.More(); e.Next()) {
+      Segment s = edge_segment(frame, e.Current());
+      if (s.kind != SegmentKind::Circle && s.kind != SegmentKind::Arc) {
+        throw std::invalid_argument(kCannot);
+      }
+      const Segment* source = nullptr;
+      for (const Segment& circle : circles) {
+        if (s.center.Distance(circle.center) <= tol &&
+            std::abs(s.radius - circle.radius) <= tol) {
+          if (source) {
+            throw std::invalid_argument(kCannot);
+          }
+          source = &circle;
+        }
+      }
+      if (!source) {
+        throw std::invalid_argument(kCannot);
+      }
+      s.name = source->name;
+      loop.segments.push_back(std::move(s));
+    }
+    if (loop.segments.empty()) {
+      throw std::invalid_argument(kCannot);
+    }
+    loops.push_back(std::move(loop));
+  }
+  if (loops.empty()) {
+    throw std::invalid_argument(kCannot);
+  }
+  return loops;
+}
+
 // One region offset (see offset_regions).
 Region offset_region(const Frame& frame, const Region& region, double distance) {
   const ProfileFace profile = make_profile(frame, region);
@@ -250,6 +358,73 @@ Region offset_region(const Frame& frame, const Region& region, double distance) 
   Region result;
   result.name = region.name;
   result.loops.push_back(loop_of(area.outer));
+  // Two circular holes grown inwards can be silently discarded by OCCT
+  // as they approach one another, or returned as disconnected arcs after
+  // overlap. Their exact planar union is known, so retain the two source
+  // circles or construct the two exposed arcs instead. Keep the existing
+  // outer-boundary/reach checks above and validate the reconstructed face.
+  if (distance < 0.0 && region.loops.size() == 3 &&
+      region.loops[1].segments.size() == 1 && region.loops[2].segments.size() == 1 &&
+      region.loops[1].segments.front().kind == SegmentKind::Circle &&
+      region.loops[2].segments.front().kind == SegmentKind::Circle) {
+    Segment a = region.loops[1].segments.front();
+    Segment b = region.loops[2].segments.front();
+    a.radius -= distance;
+    b.radius -= distance;
+    const double dx = b.center.X() - a.center.X();
+    const double dy = b.center.Y() - a.center.Y();
+    const double separation = std::hypot(dx, dy);
+    const double gap = separation - a.radius - b.radius;
+    if (std::abs(gap) <= Precision::Confusion()) {
+      throw std::invalid_argument("the inward profile offset makes two round holes touch at a point: "
+                                  "use a smaller or larger offset");
+    }
+    if (gap > 0.0) {
+      result.loops.push_back(Loop{{a}});
+      result.loops.push_back(Loop{{b}});
+    } else {
+      // Both circles grow by the same amount; initially disjoint holes
+      // cannot contain one another. The two outside arcs meet at the
+      // exact intersection points, with no approximation or new names.
+      const double theta = std::atan2(dy, dx);
+      const double alpha = std::acos(std::clamp(
+          (separation * separation + a.radius * a.radius - b.radius * b.radius) /
+              (2.0 * separation * a.radius), -1.0, 1.0));
+      const double beta = std::acos(std::clamp(
+          (separation * separation + b.radius * b.radius - a.radius * a.radius) /
+              (2.0 * separation * b.radius), -1.0, 1.0));
+      a.kind = b.kind = SegmentKind::Arc;
+      a.start_angle = theta + alpha;
+      a.end_angle = theta - alpha + kTwoPi;
+      const double other = theta + kTwoPi / 2.0;
+      b.start_angle = other + beta;
+      b.end_angle = other - beta + kTwoPi;
+      result.loops.push_back(Loop{{a, b}});
+    }
+    // Refuse any invalid profile rather than return geometry that the
+    // next Extrude cannot consume (including an external boundary touch).
+    const ProfileFace checked = make_profile(frame, result, Precision::Confusion());
+    if (checked.pinched) {
+      throw std::invalid_argument(reach_message("profile", std::nullopt));
+    }
+    return result;
+  }
+  if (distance < 0.0 && region.loops.size() >= 4 &&
+      std::all_of(region.loops.begin() + 1, region.loops.end(), [](const Loop& loop) {
+        return loop.segments.size() == 1 && loop.segments.front().kind == SegmentKind::Circle;
+      })) {
+    for (Loop& loop : round_hole_union(frame, region, distance)) {
+      result.loops.push_back(std::move(loop));
+    }
+    const ProfileFace checked = make_profile(frame, result, Precision::Confusion());
+    if (checked.pinched) {
+      throw std::invalid_argument(reach_message("profile", std::nullopt));
+    }
+    if (!BRepCheck_Analyzer(checked.face, true, true).IsValid()) {
+      throw std::invalid_argument(kCannot);
+    }
+    return result;
+  }
   for (const TopoDS_Wire& hole : area.holes) {
     result.loops.push_back(loop_of(hole));
   }

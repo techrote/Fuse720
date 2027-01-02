@@ -18,6 +18,8 @@ mod ellipse_line_tangent_4623;
 mod ellipse_round_tangent_3235;
 mod elliptical_arc_moved_ends_2408;
 mod equal_spacing;
+mod fuse720_conditioning;
+mod fuse720_whirlwinder;
 mod handle_tips_6707;
 mod offset_points;
 mod pattern;

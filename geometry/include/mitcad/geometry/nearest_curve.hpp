@@ -33,7 +33,10 @@ namespace mitcad::geometry {
 // the faces' normals (it lies past the faces' free edges by more than
 // 0.01 mm, or on the axis of a round face); where the nearest point jumps
 // (between two sides of a corner that stands in, across a round face's
-// axis); where the curve folds back over itself; where the whole source
+// axis); where distinct equally near spatial points make the projection
+// ambiguous on equally preferred supports (coincident feet on shared faces
+// are allowed, and interior feet retain preference over boundary feet); where the curve
+// folds back over itself; where the whole source
 // comes to one point; and for a face name that finds no face.
 std::vector<ModelCurve> nearest_curves(const Path& source, const std::vector<SectionPart>& onto);
 

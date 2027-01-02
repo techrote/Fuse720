@@ -32,6 +32,7 @@
 #include "../cloud/LinkScheme.hpp"
 #include "../browser/BrowserPreferences.hpp"
 #include "../framework/ExtrudeStartPreference.hpp"
+#include "../framework/Fuse720WorkspacePreferences.hpp"
 #include "../framework/DefaultDistance.hpp"
 #include "../framework/DesignSwitch.hpp"
 #include "../framework/DocumentSession.hpp"
@@ -162,6 +163,10 @@ void ViewController::restorePreferenceDefaults(const QStringList& pages, bool al
 
   if (resetsRow("preferencesLanguage")) {
     setLanguagePreference(QString()); // Automatic
+  }
+  if (resetsRow("preferencesFuse720Profile")) {
+    // Change the next normal launch only; never remove either profile's layer.
+    fuse720::saveWorkspaceProfile(fuse720::WorkspaceProfile::A);
   }
   {
     // The general settings of the pages reset, each row's own.

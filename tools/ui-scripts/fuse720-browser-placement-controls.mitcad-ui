@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Control: a definition-wide timeline selection is not made occurrence-local.
+# Ordinary independent body selection and two explicit placed feature picks
+# also remain distinct.
+wait-idle
+click-logged '^Browser arrow Root/Bracket:1/Sketches/Sketch1 at '
+click-logged '^Browser arrow Root/Bracket:2/Sketches/Sketch1 at '
+wait-idle
+mark
+click-logged '^Timeline Extrude1 at '
+wait-log '^Browser selected: Root/Bracket:1/Bodies/Bracket, Root/Bracket:1/Sketches/Sketch1/Extrude1, Root/Bracket:2/Bodies/Bracket, Root/Bracket:2/Sketches/Sketch1/Extrude1$'
+wait-idle
+mark
+click-logged '^Browser Root/Bracket:2/Bodies/Bracket at '
+wait-log '^Browser selected: Root/Bracket:2/Bodies/Bracket$'
+wait-idle
+mark
+click-logged '^Browser Root/Bracket:1/Sketches/Sketch1/Extrude1 at '
+wait-log '^Browser selected: Root/Bracket:1/Bodies/Bracket, Root/Bracket:1/Sketches/Sketch1/Extrude1$'
+mark
+click-logged '^Browser Root/Bracket:2/Sketches/Sketch1/Extrude1 at ' left ctrl
+wait-log '^Browser selected: Root/Bracket:1/Bodies/Bracket, Root/Bracket:1/Sketches/Sketch1/Extrude1, Root/Bracket:2/Bodies/Bracket, Root/Bracket:2/Sketches/Sketch1/Extrude1$'
+wait-idle

@@ -170,12 +170,63 @@ void numbersDialogTests() {
   CHECK(zero.changedDecimals().value(QStringLiteral("mm")) == 1);
 }
 
+// Previewing trim and another unit is not itself a precision edit.
+void reversiblePrecisionPreviewTests() {
+  using mitcad::UnitsDialog;
+  const QStringList units{QStringLiteral("mm"), QStringLiteral("cm"), QStringLiteral("in")};
+  const QHash<QString, int> saved{{QStringLiteral("mm"), 0}, {QStringLiteral("cm"), 0},
+                                  {QStringLiteral("in"), 2}};
+  UnitsDialog preview(nullptr, units, QStringLiteral("mm"), saved, QStringLiteral("decimal"), false, 0, false);
+  preview.lengthTrimBox()->setChecked(true);
+  preview.angleTrimBox()->setChecked(true);
+  CHECK(preview.decimals() == 1 && preview.angleDecimals() == 1);
+  const auto enabled = preview.changedDecimals();
+  // Trim is a global display setting; its effective precision must not
+  // depend on which unit the user happens to visit while previewing.
+  CHECK(enabled.size() == 2 && enabled.value(QStringLiteral("mm")) == 1 &&
+        enabled.value(QStringLiteral("cm")) == 1);
+  preview.unitBox()->setCurrentText(QStringLiteral("cm"));
+  CHECK(preview.decimals() == 1);
+  CHECK(preview.changedDecimals() == enabled);
+  preview.lengthTrimBox()->setChecked(false);
+  preview.angleTrimBox()->setChecked(false);
+  CHECK(preview.decimals() == 0 && preview.angleDecimals() == 0);
+  preview.unitBox()->setCurrentText(QStringLiteral("mm"));
+  CHECK(preview.decimals() == 0);
+  CHECK(preview.changedDecimals().isEmpty());
+  CHECK(preview.decimalsByUnit() == saved);
+
+  // A genuine edit while trim is on survives disabling it, while visiting
+  // another zero-place unit does not create an unrelated change.
+  preview.lengthTrimBox()->setChecked(true);
+  preview.angleTrimBox()->setChecked(true);
+  preview.decimalsBox()->setValue(5);
+  preview.angleDecimalsBox()->setValue(3);
+  preview.unitBox()->setCurrentText(QStringLiteral("cm"));
+  preview.lengthTrimBox()->setChecked(false);
+  preview.angleTrimBox()->setChecked(false);
+  CHECK(preview.decimals() == 0 && preview.angleDecimals() == 3);
+  CHECK(preview.changedDecimals().size() == 1 &&
+        preview.changedDecimals().value(QStringLiteral("mm")) == 5);
+  preview.unitBox()->setCurrentText(QStringLiteral("in"));
+  CHECK(preview.decimals() == 2);
+
+  // A legacy saved zero under enabled trim still sends effective 1.
+  UnitsDialog legacy(nullptr, units, QStringLiteral("in"), saved, QStringLiteral("decimal"), true, 0, true);
+  CHECK(legacy.changedDecimals() == enabled);
+  CHECK(legacy.angleDecimals() == 1);
+  legacy.lengthTrimBox()->setChecked(false);
+  legacy.angleTrimBox()->setChecked(false);
+  CHECK(legacy.changedDecimals().isEmpty() && legacy.angleDecimals() == 0);
+}
+
 } // namespace
 
 int sketchLengthDecimalsTests() {
   textTests();
   dialogTests();
   numbersDialogTests();
+  reversiblePrecisionPreviewTests();
   return failures;
 }
 

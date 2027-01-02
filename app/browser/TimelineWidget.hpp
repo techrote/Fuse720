@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <utility>
 
@@ -17,6 +18,7 @@
 #include <QWidget>
 
 #include "DocumentSnapshot.hpp"
+#include "../framework/Fuse720WorkspaceProfile.hpp"
 
 class QHBoxLayout;
 class QLabel;
@@ -86,6 +88,9 @@ class TimelineWidget : public QWidget {
 
 public:
   explicit TimelineWidget(const CommandContext& model, QWidget* parent = nullptr);
+  // Explicit presentation policy for isolated A/B comparison; production
+  // callers use the launch-frozen profile through the ordinary constructor.
+  TimelineWidget(const CommandContext& model, QWidget* parent, fuse720::WorkspaceProfile profile);
 
   // The strip (the default) or the History list (mitcad#2427); the window
   // places the widget for it (the bottom bar, or under the Browser).
@@ -534,6 +539,7 @@ private:
   // the model; false when the body is gone (the filter then clears).
   bool readBodySteps();
   void showFilterMenu();
+  void inspectDependencyReadout(const QString& uid, std::uint64_t openedEpoch);
   void updateFilterButton();
   // The choice of all or the active component saved (mitcad#1662).
   void saveFilter() const;
@@ -573,7 +579,9 @@ private:
   // (mitcad#1741).
   QStringList m_guardTexts;
   const CommandContext& m_model;
+  const bool m_profileB;
   DocumentSnapshot m_snapshot; // the last rebuild's
+  std::uint64_t m_reviewEpoch = 0; // UI snapshot lease; not a model revision
   QSet<QString> m_collapsed;   // folded groups
   QSet<QString> m_seenGroups;  // groups shown before, by name and first feature (mitcad#5579)
   // The operations of mounts shown open, the mounts open under them, and

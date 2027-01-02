@@ -177,8 +177,9 @@ pub(crate) struct ConstraintRec {
     pub swap: bool,
     /// Internal unknowns (curve parameters) owned by the constraint.
     pub params: Vec<usize>,
-    /// Value at which the dimension was last satisfied (for continuation).
-    pub last_value: f64,
+    /// Finite measured start or last satisfied value (for continuation).
+    /// None when no valid geometric measurement has been established.
+    pub last_value: Option<f64>,
 }
 
 /// Spline geometry for the caller (e.g. to build the kernel curve).
@@ -248,6 +249,8 @@ impl System {
     }
 
     /// Adds a free point (2 degrees of freedom).
+    /// The solve refuses nonfinite coordinates; this constructor remains
+    /// infallible so callers can repair or remove an invalid imported point.
     pub fn add_point(&mut self, x: f64, y: f64) -> PointId {
         PointId(self.new_point(x, y, false) as u32)
     }
@@ -356,10 +359,20 @@ impl System {
                 "an elliptical arc needs distinct end points",
             ));
         }
-        let b = self.new_param(minor_radius, ParamKind::Length, 1.0);
-        let ts0 = self.ellipse_angle(c, a, b, s);
-        let te0 = self.ellipse_angle(c, a, b, e);
+        // Compute both hidden end parameters before allocating anything.
+        // Imported points can temporarily be invalid; accepting an
+        // unrepresentable seed would make repaired points alone insufficient.
+        let (ts0, te0) = (
+            self.checked_arc_end_seed(c, a, minor_radius, s)?,
+            self.checked_arc_end_seed(c, a, minor_radius, e)?,
+        );
         let w = self.ellipse_param_weight(c, a);
+        if !positive(w) {
+            return Err(Error::InvalidValue(
+                "the elliptical arc seed weight must be finite",
+            ));
+        }
+        let b = self.new_param(minor_radius, ParamKind::Length, 1.0);
         let ts = self.new_param(ts0, ParamKind::Angle, w);
         let te = self.new_param(te0, ParamKind::Angle, w);
         Ok(self.add_entity(EntityData::EllipticalArc {
@@ -387,6 +400,27 @@ impl System {
         let d = self.xy(p).sub(cv);
         let minor = self.params[b];
         (d.dot(u.perp()) / minor).atan2(d.dot(u) / big)
+    }
+
+    /// A finite, representable angular seed for an elliptical arc end.
+    /// Do not select a persistent angle from an overflowed normalization:
+    /// atan2 can return a finite angle even when its inputs are infinite.
+    fn checked_arc_end_seed(&self, c: usize, a: usize, minor: f64, p: usize) -> Result<f64, Error> {
+        let cv = self.xy(c);
+        let av = self.xy(a).sub(cv);
+        let big = av.norm();
+        let invalid = Error::InvalidValue("the elliptical arc end seed must be finite");
+        if !positive(big) || !positive(minor) {
+            return Err(invalid);
+        }
+        let u = av.unit();
+        let d = self.xy(p).sub(cv);
+        let y = d.dot(u.perp()) / minor;
+        let x = d.dot(u) / big;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid);
+        }
+        Ok(y.atan2(x))
     }
 
     /// Adds a B-spline by control points. `weights` default to 1 (a
@@ -764,11 +798,32 @@ impl System {
             flip: 1.0,
             swap: false,
             params: Vec::new(),
-            last_value: 0.0,
+            last_value: None,
         };
-        self.setup_constraint(&mut rec)?;
+        // Setup may allocate private curve-contact parameters. If their
+        // initial values or weights cannot be represented, accepting the
+        // constraint leaves an unknown the caller cannot repair via set_point.
+        // Keep this append-only stage transactional, including setup errors.
+        let first_param = self.params.len();
+        let setup = self.setup_constraint(&mut rec).and_then(|()| {
+            if self.params[first_param..].iter().any(|v| !v.is_finite())
+                || self.weights[first_param..]
+                    .iter()
+                    .any(|w| !w.is_finite() || *w <= 0.0)
+            {
+                Err(Error::InvalidValue("the curve contact seed must be finite"))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = setup {
+            self.params.truncate(first_param);
+            self.weights.truncate(first_param);
+            self.pkind.truncate(first_param);
+            return Err(error);
+        }
         rec.seq = self.next_seq();
-        rec.last_value = self.measure_rec(&rec).unwrap_or(0.0);
+        rec.last_value = self.measure_rec(&rec).filter(|v| v.is_finite());
         self.constraints.push(Some(rec));
         self.invalidate();
         Ok(ConstraintId(self.constraints.len() as u32 - 1))
@@ -860,6 +915,9 @@ impl System {
     /// Fixed points are fixed where they are when a solve starts.
     pub fn set_point(&mut self, p: PointId, xy: [f64; 2]) -> Result<(), Error> {
         let d = self.pd(self.pidx(p)?);
+        if !xy.iter().all(|v| v.is_finite()) {
+            return Err(Error::InvalidValue("a coordinate is not finite"));
+        }
         self.params[d.x] = xy[0];
         self.params[d.y] = xy[1];
         Ok(())
@@ -878,6 +936,9 @@ impl System {
     pub fn set_radius(&mut self, e: EntityId, radius: f64) -> Result<(), Error> {
         match *self.ent(e)? {
             EntityData::Circle { r, .. } => {
+                if !radius.is_finite() {
+                    return Err(Error::InvalidValue("radius is not finite"));
+                }
                 self.params[r] = radius;
                 Ok(())
             }
@@ -903,6 +964,9 @@ impl System {
     pub fn set_minor_radius(&mut self, e: EntityId, radius: f64) -> Result<(), Error> {
         match *self.ent(e)? {
             EntityData::Ellipse { b, .. } | EntityData::EllipticalArc { b, .. } => {
+                if !radius.is_finite() {
+                    return Err(Error::InvalidValue("minor radius is not finite"));
+                }
                 self.params[b] = radius;
                 Ok(())
             }
@@ -932,11 +996,22 @@ impl System {
             te,
         } = *self.ent(e)?
         {
-            for (p, t) in [(s, ts), (end, te)] {
-                let now = self.ellipse_angle(c, a, b, p);
+            // Validate the pair before committing either end. Preserve the
+            // previous sweep across the periodic seam and on any refusal.
+            let reseat = |p, t: usize| -> Result<f64, Error> {
+                let now = self.checked_arc_end_seed(c, a, self.params[b], p)?;
                 let was = self.params[t];
-                self.params[t] = was + wrap_angle(now - was);
-            }
+                let next = was + wrap_angle(now - was);
+                if !next.is_finite() {
+                    return Err(Error::InvalidValue(
+                        "the elliptical arc end seed must be finite",
+                    ));
+                }
+                Ok(next)
+            };
+            let (next_start, next_end) = (reseat(s, ts)?, reseat(end, te)?);
+            self.params[ts] = next_start;
+            self.params[te] = next_end;
         }
         Ok(())
     }
@@ -980,8 +1055,6 @@ impl System {
                 entity: spline,
                 expected: "a spline",
             })?;
-        let t = self.spline_crossing_near(&basis, &ctrl, self.xy(p1), self.xy(p2), near);
-        self.params[param] = t;
         // The picked place is the user's choice: the solve slides the
         // contact along the spline far more reluctantly than it moves a
         // point (`PICKED_CONTACT_WEIGHT`), not at a hundredth of a point's
@@ -995,10 +1068,27 @@ impl System {
             .windows(2)
             .map(|w| self.xy(w[1]).sub(self.xy(w[0])).norm())
             .sum();
-        if hi > lo && len.is_finite() {
-            self.weights[param] = PICKED_CONTACT_WEIGHT * (len / (hi - lo)).powi(2).max(1e-6);
-            self.invalidate();
+        let width = hi - lo;
+        let weight = PICKED_CONTACT_WEIGHT * (len / width).powi(2).max(1e-6);
+        if !(near.is_finite()
+            && lo.is_finite()
+            && hi.is_finite()
+            && width.is_finite()
+            && width > 0.0
+            && len.is_finite()
+            && weight.is_finite()
+            && weight > 0.0)
+        {
+            return Err(Error::InvalidValue(
+                "the picked spline contact and its weight must be finite",
+            ));
         }
+        let t = self.spline_crossing_near(&basis, &ctrl, self.xy(p1), self.xy(p2), near)?;
+        // Commit only after both branch and metric are checked; a failed
+        // explicit pick must not move the previous hidden contact or cache.
+        self.params[param] = t;
+        self.weights[param] = weight;
+        self.invalidate();
         Ok(())
     }
 
@@ -1014,41 +1104,67 @@ impl System {
         a: V2<f64>,
         b: V2<f64>,
         near: f64,
-    ) -> f64 {
+    ) -> Result<f64, Error> {
         let c: Vec<V2<f64>> = ctrl.iter().map(|&p| self.xy(p)).collect();
         let (lo, hi) = basis.domain();
-        let near = near.max(lo.min(hi)).min(hi.max(lo));
-        let at = |t: f64| basis.eval(&c, t, 0).p;
-        let target = at(near);
+        let near = near.clamp(lo, hi);
+        let bad = || Error::InvalidValue("the picked spline contact is not representable");
+        let finite = |p: V2<f64>| p.x.is_finite() && p.y.is_finite();
+        if !finite(a)
+            || !finite(b)
+            || c.iter().any(|&p| !finite(p))
+            || basis.knots.iter().any(|k| !k.is_finite())
+        {
+            return Err(bad());
+        }
+        let at = |t: f64| {
+            let p = basis.eval(&c, t, 0).p;
+            if finite(p) { Ok(p) } else { Err(bad()) }
+        };
+        let target = at(near)?;
         let along = b.sub(a);
         let len = along.norm();
-        if !(len.is_finite() && len > 0.0) {
-            return near;
+        if !len.is_finite() {
+            return Err(bad());
+        }
+        if len == 0.0 {
+            return Ok(near);
         }
         let u = along.mulf(1.0 / len);
-        let side = |t: f64| u.cross(at(t).sub(a));
+        let side = |t: f64| {
+            let value = u.cross(at(t)?.sub(a));
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(bad())
+            }
+        };
         let mut best: Option<(f64, f64)> = None;
         let mut keep = |t: f64| {
-            let d = at(t).sub(target).norm();
+            let d = at(t)?.sub(target).norm();
+            if !d.is_finite() {
+                return Err(bad());
+            }
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, t));
             }
+            Ok(())
         };
         let n = 32 * ctrl.len().max(2);
-        let mut prev = (lo, side(lo));
+        let mut prev = (lo, side(lo)?);
         if prev.1 == 0.0 {
-            keep(lo);
+            keep(lo)?;
         }
         for i in 1..=n {
-            let t = lo + (hi - lo) * i as f64 / n as f64;
-            let s = side(t);
+            let t = lo + (hi - lo) * (i as f64 / n as f64);
+            let s = side(t)?;
             if s == 0.0 {
-                keep(t);
+                keep(t)?;
             } else if prev.1 != 0.0 && (prev.1 < 0.0) != (s < 0.0) {
                 let (mut l, mut h, mut sl) = (prev.0, t, prev.1);
                 for _ in 0..100 {
-                    let m = 0.5 * (l + h);
-                    let sm = side(m);
+                    let m = l + (h - l) * 0.5;
+                    let sm = side(m)?;
                     if sm == 0.0 {
                         (l, h) = (m, m);
                         break;
@@ -1059,11 +1175,11 @@ impl System {
                         h = m;
                     }
                 }
-                keep(0.5 * (l + h));
+                keep(l + (h - l) * 0.5)?;
             }
             prev = (t, s);
         }
-        best.map_or(near, |(_, t)| t)
+        Ok(best.map_or(near, |(_, t)| t))
     }
 
     pub fn entity_kind(&self, e: EntityId) -> Option<EntityKind> {
@@ -1107,6 +1223,31 @@ impl System {
         let c: Vec<V2<f64>> = ctrl.iter().map(|&p| self.xy(p)).collect();
         let v = basis.eval(&c, t, 0).p;
         Some([v.x, v.y])
+    }
+
+    /// Check live unknowns before preparation, including hidden curve and
+    /// relation parameters. Removed entities leave tombstoned columns; an
+    /// old invalid column must not prevent an otherwise repaired sketch.
+    pub(crate) fn finite_live_parameters(&self) -> bool {
+        let finite = |g: usize| self.params[g].is_finite() && self.weights[g].is_finite();
+        self.points
+            .iter()
+            .flatten()
+            .all(|p| finite(p.x) && finite(p.y))
+            && self.entities.iter().flatten().all(|r| match &r.data {
+                EntityData::Circle { r, .. } => finite(*r),
+                EntityData::Ellipse { b, .. } => finite(*b),
+                EntityData::EllipticalArc { b, ts, te, .. } => {
+                    finite(*b) && finite(*ts) && finite(*te)
+                }
+                EntityData::Fitted { free, .. } => {
+                    free.iter().flatten().flatten().all(|g| finite(*g))
+                }
+                _ => true,
+            })
+            && self
+                .live_constraints()
+                .all(|(_, rec)| rec.params.iter().all(|g| finite(*g)))
     }
 
     /// Characteristic size of the sketch: the diagonal of the bounding box of
@@ -1382,6 +1523,36 @@ fn sign(v: f64) -> f64 {
     if v < 0.0 { -1.0 } else { 1.0 }
 }
 
+/// A geometry-inferred orientation is persistent design intent. NaN must
+/// not fall through the ordinary tie rule, and overflowing intermediate
+/// geometry is not a reliable branch seed either.
+fn inferred_sign(v: f64) -> Result<f64, Error> {
+    if !v.is_finite() {
+        return Err(Error::InvalidValue("the inferred side must be finite"));
+    }
+    Ok(sign(v))
+}
+
+/// Choose a persisted nearest correspondence only from representable distances.
+fn inferred_nearer(first: f64, second: f64) -> Result<bool, Error> {
+    if !first.is_finite() || !second.is_finite() {
+        return Err(Error::InvalidValue(
+            "the inferred correspondence distances must be finite",
+        ));
+    }
+    Ok(first < second)
+}
+
+fn inferred_angle(a: V2<f64>, b: V2<f64>) -> Result<f64, Error> {
+    let (cross, dot) = (a.cross(b), a.dot(b));
+    if !cross.is_finite() || !dot.is_finite() {
+        return Err(Error::InvalidValue(
+            "the inferred dimension angle must be finite",
+        ));
+    }
+    Ok(cross.atan2(dot))
+}
+
 impl System {
     fn line(&self, e: EntityId) -> Result<(usize, usize), Error> {
         match *self.ent(e)? {
@@ -1437,6 +1608,15 @@ impl System {
         b.sub(a).unit().cross(p.sub(a))
     }
 
+    /// Setup only: check the direction before normalizing (an overflowing
+    /// norm can silently turn a finite vector into zero).
+    fn validate_inferred_direction(&self, a: usize, b: usize) -> Result<(), Error> {
+        if !self.xy(b).sub(self.xy(a)).norm().is_finite() {
+            return Err(Error::InvalidValue("the inferred direction must be finite"));
+        }
+        Ok(())
+    }
+
     /// Validates a constraint and fills in the orientation choices and
     /// internal parameters from the current geometry.
     fn setup_constraint(&mut self, rec: &mut ConstraintRec) -> Result<(), Error> {
@@ -1469,7 +1649,7 @@ impl System {
                 let a = self.handle_vector(handle)?;
                 let flip = if reverse { -1.0 } else { 1.0 };
                 let b = self.direction_of(to)?.mulf(flip);
-                let theta = a.cross(b).atan2(a.dot(b));
+                let theta = inferred_angle(a, b)?;
                 rec.flip = flip;
                 rec.side = sign(theta);
             }
@@ -1612,7 +1792,7 @@ impl System {
                 let (b1, b2) = self.line(b)?;
                 let da = self.xy(a2).sub(self.xy(a1));
                 let db = self.xy(b2).sub(self.xy(b1));
-                let phi = da.cross(db).atan2(da.dot(db));
+                let phi = inferred_angle(da, db)?;
                 let alt = wrap_angle(phi + PI);
                 let closer = (alt.abs() - value).abs() < (phi.abs() - value).abs() - 1e-12;
                 let (flip, theta) = if supplement.unwrap_or(closer) {
@@ -1677,8 +1857,10 @@ impl System {
                 let (x1, x2) = self.line(axis)?;
                 match (self.ent(a)?.clone(), self.ent(b)?.clone()) {
                     (EntityData::Line { p1, .. }, EntityData::Line { p1: q1, p2: q2 }) => {
+                        self.validate_inferred_direction(x1, x2)?;
                         let m = self.mirror(self.xy(p1), x1, x2);
-                        rec.swap = m.sub(self.xy(q2)).norm() < m.sub(self.xy(q1)).norm();
+                        rec.swap =
+                            inferred_nearer(m.sub(self.xy(q2)).norm(), m.sub(self.xy(q1)).norm())?;
                     }
                     (EntityData::Circle { .. }, EntityData::Circle { .. })
                     | (EntityData::Arc { .. }, EntityData::Arc { .. }) => {}
@@ -1696,7 +1878,10 @@ impl System {
                 match (self.ent(a)?.clone(), self.ent(b)?.clone()) {
                     (EntityData::Line { p1, .. }, EntityData::Line { p1: q1, p2: q2 }) => {
                         let turned = o.mulf(2.0).sub(self.xy(p1));
-                        rec.swap = turned.sub(self.xy(q2)).norm() < turned.sub(self.xy(q1)).norm();
+                        rec.swap = inferred_nearer(
+                            turned.sub(self.xy(q2)).norm(),
+                            turned.sub(self.xy(q1)).norm(),
+                        )?;
                     }
                     (EntityData::Circle { .. }, EntityData::Circle { .. })
                     | (EntityData::Arc { .. }, EntityData::Arc { .. }) => {}
@@ -1710,13 +1895,15 @@ impl System {
             PointLineDistance { point, line, .. } => {
                 let (a1, a2) = self.line(line)?;
                 let p = self.xy(self.pidx(point)?);
-                rec.side = sign(self.signed_dist(p, a1, a2));
+                self.validate_inferred_direction(a1, a2)?;
+                rec.side = inferred_sign(self.signed_dist(p, a1, a2))?;
             }
             LineDistance { a, b, .. } => {
                 let (a1, a2) = self.line(a)?;
                 let (b1, b2) = self.line(b)?;
                 let mid = self.xy(b1).add(self.xy(b2)).mulf(0.5);
-                rec.side = sign(self.signed_dist(mid, a1, a2));
+                self.validate_inferred_direction(a1, a2)?;
+                rec.side = inferred_sign(self.signed_dist(mid, a1, a2))?;
             }
             TangentDistance {
                 circle,
@@ -1759,11 +1946,19 @@ impl System {
             // A signed one keeps side 1: its value carries the side.
             HorizontalDistance { a, b, signed, .. } => {
                 let (a, b) = (self.xy(self.pidx(a)?), self.xy(self.pidx(b)?));
-                rec.side = if signed { 1.0 } else { sign(b.x - a.x) };
+                rec.side = if signed {
+                    1.0
+                } else {
+                    inferred_sign(b.x - a.x)?
+                };
             }
             VerticalDistance { a, b, signed, .. } => {
                 let (a, b) = (self.xy(self.pidx(a)?), self.xy(self.pidx(b)?));
-                rec.side = if signed { 1.0 } else { sign(b.y - a.y) };
+                rec.side = if signed {
+                    1.0
+                } else {
+                    inferred_sign(b.y - a.y)?
+                };
             }
             Radius { entity, .. } | Diameter { entity, .. } => {
                 self.round(entity)?;
@@ -1799,10 +1994,14 @@ impl System {
             }
             Spacing { a, b, mode, .. } => {
                 if let SpacingMode::Along(e) = mode {
-                    self.line(e)?;
+                    let (p, q) = self.line(e)?;
+                    self.validate_inferred_direction(p, q)?;
                 }
                 if mode != SpacingMode::PointToPoint {
-                    rec.side = sign(self.interval(a, b, mode).unwrap_or(0.0));
+                    let interval = self.interval(a, b, mode).ok_or(Error::InvalidValue(
+                        "the inferred spacing direction is unavailable",
+                    ))?;
+                    rec.side = inferred_sign(interval)?;
                 }
             }
             // Points on offsets of curves (mitcad#2278).
@@ -2119,7 +2318,8 @@ impl System {
             (0, 1) => {
                 let (p1, p2) = self.line(lo)?;
                 let (c, _) = self.round(hi)?;
-                rec.side = sign(self.signed_dist(self.xy(c), p1, p2));
+                self.validate_inferred_direction(p1, p2)?;
+                rec.side = inferred_sign(self.signed_dist(self.xy(c), p1, p2))?;
             }
             (1, 1) => {
                 let (c1, r1) = self.round(lo)?;
@@ -2127,7 +2327,11 @@ impl System {
                 let d = self.xy(c2).sub(self.xy(c1)).norm();
                 let ext = (d - (r1 + r2)).abs();
                 let int = (d - (r1 - r2).abs()).abs();
-                rec.side = if int < ext { sign(r1 - r2) } else { 0.0 };
+                rec.side = if inferred_nearer(int, ext)? {
+                    inferred_sign(r1 - r2)?
+                } else {
+                    0.0
+                };
             }
             (_, 2) => {
                 // Interior tangency needs a contact parameter; an end-point
@@ -2623,5 +2827,40 @@ impl System {
             }
             HandleDir::Handle(h) => self.handle_vector(h),
         }
+    }
+}
+
+// Test actual internal allocation rollback, not only the public constraint count.
+#[cfg(test)]
+mod seed_transaction_tests {
+    use super::*;
+
+    #[test]
+    fn failed_curve_seed_does_not_leave_hidden_storage_or_consume_sequence() {
+        let mut s = System::new();
+        let c = s.add_point(0.0, 0.0);
+        let a = s.add_point(4.0, 0.0);
+        let ellipse = s.add_ellipse(c, a, 2.0).unwrap();
+        let p = s.add_point(f64::NAN, 2.0);
+        let count = s.params.len();
+        let seq = s.seq;
+        for _ in 0..16 {
+            assert!(
+                s.add_constraint(Constraint::PointOnCurve(p, ellipse))
+                    .is_err()
+            );
+            assert_eq!(s.params.len(), count);
+            assert_eq!(s.weights.len(), count);
+            assert_eq!(s.pkind.len(), count);
+            assert_eq!(s.seq, seq);
+            assert_eq!(s.constraints.len(), 0);
+        }
+        s.set_point(p, [0.0, 2.0]).unwrap();
+        s.add_constraint(Constraint::PointOnCurve(p, ellipse))
+            .unwrap();
+        assert_eq!(s.params.len(), count + 1);
+        assert_eq!(s.weights.len(), count + 1);
+        assert_eq!(s.pkind.len(), count + 1);
+        assert_eq!(s.seq, seq + 1);
     }
 }

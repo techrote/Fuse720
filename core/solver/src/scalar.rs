@@ -26,6 +26,10 @@ pub(crate) trait Scalar:
     fn sin(self) -> Self;
     fn cos(self) -> Self;
     fn atan2(self, x: Self) -> Self;
+    /// Norm of finite coordinates using an externally chosen positive magnitude.
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self;
+    /// Unit coordinates without materializing an unrepresentable length.
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N];
     /// Multiplication by a constant.
     fn mulf(self, k: f64) -> Self;
 }
@@ -48,6 +52,15 @@ impl Scalar for f64 {
     }
     fn atan2(self, x: Self) -> Self {
         f64::atan2(self, x)
+    }
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self {
+        let u = components.map(|c| c / scale);
+        u.iter().map(|c| c * c).sum::<f64>().sqrt() * scale
+    }
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N] {
+        let u = components.map(|c| c / scale);
+        let n = u.iter().map(|c| c * c).sum::<f64>().sqrt();
+        u.map(|c| c / n)
     }
     fn mulf(self, k: f64) -> Self {
         self * k
@@ -117,6 +130,19 @@ impl Div for Dual {
     type Output = Dual;
     fn div(self, o: Dual) -> Dual {
         let inv = 1.0 / o.v;
+        // A nonzero finite denominator can have an unrepresentable or
+        // subnormal reciprocal even when the quotient is perfectly finite.
+        // Keep the ordinary reciprocal path for normal reciprocals, but use
+        // direct division for these edge cases, including each seed. This
+        // also preserves zero/cancelling seed directions instead of 0*inf.
+        if o.v.is_finite() && o.v != 0.0 && !inv.is_normal() {
+            let q = self.v / o.v;
+            let mut d = [0.0; LANES];
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = (self.d[i] - q * o.d[i]) / o.v;
+            }
+            return Dual { v: q, d };
+        }
         let q = self.v * inv;
         let mut d = [0.0; LANES];
         for (i, x) in d.iter_mut().enumerate() {
@@ -154,19 +180,112 @@ impl Scalar for Dual {
         self.chain(self.v.cos(), -self.v.sin())
     }
     fn atan2(self, x: Self) -> Self {
-        let r2 = self.v * self.v + x.v * x.v;
         let v = self.v.atan2(x.v);
         let mut d = [0.0; LANES];
-        if r2 > 0.0 {
+        let scale = self.v.abs().max(x.v.abs());
+        if scale > 0.0 {
+            // Normalize before squaring: raw x² + y² can overflow or
+            // underflow for representable coordinates, falsely zeroing
+            // an otherwise finite angle derivative.
+            let sx = x.v / scale;
+            let sy = self.v / scale;
+            let r2 = sx * sx + sy * sy;
             for (i, o) in d.iter_mut().enumerate() {
-                *o = (x.v * self.d[i] - self.v * x.d[i]) / r2;
+                *o = ((sx * self.d[i] - sy * x.d[i]) / r2) / scale;
             }
         }
         Dual { v, d }
     }
+    fn scaled_norm<const N: usize>(components: [Self; N], scale: f64) -> Self {
+        let u = components.map(|c| c.v / scale);
+        let n = u.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let mut d = [0.0; LANES];
+        // Differentiate the norm directly, as sum(unit_i * dc_i). Differentiating
+        // the rescaling divisions first can overflow for subnormal magnitudes,
+        // although the final directional derivative is entirely representable.
+        for (component, coordinate) in components.iter().zip(u) {
+            let direction = coordinate / n;
+            for (out, seed) in d.iter_mut().zip(component.d) {
+                *out += direction * seed;
+            }
+        }
+        Dual { v: n * scale, d }
+    }
+    fn scaled_unit<const N: usize>(components: [Self; N], scale: f64) -> [Self; N] {
+        let u = components.map(|c| c.v / scale);
+        let r2 = u.iter().map(|c| c * c).sum::<f64>();
+        let n = r2.sqrt();
+        let mut out = u.map(|c| Dual::cst(c / n));
+        // In each lane, project the seed onto the plane perpendicular to u.
+        // Scale seeds separately so neither a large norm nor a tiny norm
+        // turns a representable directional derivative into zero/NaN.
+        for lane in 0..LANES {
+            let seeds = components.map(|c| c.d[lane]);
+            let finite = seeds.iter().all(|d| d.is_finite());
+            let seed_scale = if finite {
+                seeds.iter().map(|d| d.abs()).fold(0.0_f64, f64::max)
+            } else {
+                1.0
+            };
+            if seed_scale == 0.0 {
+                continue;
+            }
+            let d = seeds.map(|v| v / seed_scale);
+            let ratio = seed_scale / scale;
+            for i in 0..N {
+                // Pairwise form of (I - uu^T / r2) d. Avoid 1 - u_i^2
+                // and preserve exact cancellation of equal radial seeds.
+                let mut projected = 0.0;
+                for j in 0..N {
+                    if j != i {
+                        projected += u[j] * (u[j] * d[i] - u[i] * d[j]);
+                    }
+                }
+                projected /= n * r2;
+                out[i].d[lane] = if ratio.is_finite() {
+                    projected * ratio
+                } else {
+                    // Ratio alone can overflow; apply the projected seed
+                    // first. A true unrepresentable derivative stays infinite.
+                    (projected * seed_scale) / scale
+                };
+            }
+        }
+        out
+    }
     fn mulf(self, k: f64) -> Self {
         self.chain(self.v * k, k)
     }
+}
+
+/// Retain the ordinary arithmetic sequence for typical sketch coordinates.
+/// Squared norms below 1e-300 risk underflow or loss of precision; infinite
+/// squared norms can still represent finite lengths. Scale only in these cases.
+fn vector_norm<T: Scalar, const N: usize>(components: [T; N], squared: T) -> T {
+    let v = squared.val();
+    if v < 1e-300 || v.is_infinite() {
+        let scale = components.iter().map(|x| x.val().abs()).fold(0.0_f64, f64::max);
+        if scale > 0.0 && scale.is_finite() {
+            return T::scaled_norm(components, scale);
+        }
+    }
+    // Preserve the zero-origin and non-finite conventions.
+    squared.sqrt()
+}
+
+/// For ordinary finite lengths preserve the established division path.
+/// A finite vector whose length rounded into the subnormal range or
+/// overflowed still has a representable direction in normalized space.
+fn exceptional_unit<T: Scalar, const N: usize>(components: [T; N], norm: T) -> Option<[T; N]> {
+    if (norm.val().is_subnormal() || norm.val().is_infinite())
+        && components.iter().all(|x| x.val().is_finite())
+    {
+        let scale = components.iter().map(|x| x.val().abs()).fold(0.0_f64, f64::max);
+        if scale > 0.0 {
+            return Some(T::scaled_unit(components, scale));
+        }
+    }
+    None
 }
 
 /// A 2D vector of scalars.
@@ -199,7 +318,7 @@ impl<T: Scalar> V2<T> {
         self.x * o.y - self.y * o.x
     }
     pub fn norm(self) -> T {
-        self.dot(self).sqrt()
+        vector_norm([self.x, self.y], self.dot(self))
     }
     /// Rotated by +90 degrees.
     pub fn perp(self) -> Self {
@@ -208,7 +327,9 @@ impl<T: Scalar> V2<T> {
     /// Unit vector; a zero vector stays zero instead of becoming NaN.
     pub fn unit(self) -> Self {
         let n = self.norm();
-        if n.val() > 0.0 {
+        if let Some([x, y]) = exceptional_unit([self.x, self.y], n) {
+            V2::new(x, y)
+        } else if n.val() > 0.0 {
             V2::new(self.x / n, self.y / n)
         } else {
             self
@@ -258,12 +379,14 @@ impl<T: Scalar> V3<T> {
         )
     }
     pub fn norm(self) -> T {
-        self.dot(self).sqrt()
+        vector_norm([self.x, self.y, self.z], self.dot(self))
     }
     /// Unit vector; a zero vector stays zero instead of becoming NaN.
     pub fn unit(self) -> Self {
         let n = self.norm();
-        if n.val() > 0.0 {
+        if let Some([x, y, z]) = exceptional_unit([self.x, self.y, self.z], n) {
+            V3::new(x, y, z)
+        } else if n.val() > 0.0 {
             V3::new(self.x / n, self.y / n, self.z / n)
         } else {
             self
@@ -345,4 +468,148 @@ pub(crate) fn wrap_angle(a: f64) -> f64 {
         r -= tau;
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_unit_true_direction_when_length_is_unrepresentable() {
+        let h = 1.0 / 2.0_f64.sqrt();
+        let k = 1.0 / 3.0_f64.sqrt();
+        for s in [f64::from_bits(1), 1e-310, 1.0, f64::MAX] {
+            let u = V2::new(s,s).unit();
+            assert!((u.x-h).abs()<2e-14 && (u.y-h).abs()<2e-14, "s={s:e}, u={u:?}");
+            let u = V3::new(s,-s,s).unit();
+            assert!((u.x-k).abs()<2e-14 && (u.y+k).abs()<2e-14 && (u.z-k).abs()<2e-14, "s={s:e}, u={u:?}");
+            let mut x=Dual::cst(s);
+            let mut y=Dual::cst(s);
+            x.d[0]=s; x.d[1]=s; y.d[1]=s;
+            let u=V2::new(x,y).unit();
+            assert!((u.x.v-h).abs()<2e-14 && (u.y.v-h).abs()<2e-14);
+            assert!((u.x.d[0]-h/2.0).abs()<2e-14 && (u.y.d[0]+h/2.0).abs()<2e-14, "s={s:e}, u={u:?}");
+            assert!(u.x.d[1].abs()<2e-14 && u.y.d[1].abs()<2e-14);
+            assert!(u.x.d[2..].iter().chain(&u.y.d[2..]).all(|d| *d==0.0));
+            let mut y=Dual::cst(-s); y.d[1]=-s;
+            let mut z=Dual::cst(s); z.d[1]=s;
+            let u=V3::new(x,y,z).unit();
+            assert!((u.x.d[0]-2.0*k/3.0).abs()<2e-14 && (u.y.d[0]-k/3.0).abs()<2e-14 && (u.z.d[0]+k/3.0).abs()<2e-14, "s={s:e}, u={u:?}");
+            assert!(u.x.d[1].abs()<2e-14 && u.y.d[1].abs()<2e-14 && u.z.d[1].abs()<2e-14);
+        }
+        let big = V2::new(Dual::var(f64::MAX,Some(0)),Dual::var(f64::MAX,Some(1))).unit();
+        assert!(big.x.d[0]>0.0 && big.x.d[1]<0.0 && (big.x.d[0]*f64::MAX-h/2.0).abs()<2e-14);
+        let tiny = V2::new(Dual::var(f64::from_bits(1),Some(0)),Dual::var(f64::from_bits(1),Some(1))).unit();
+        assert_eq!(tiny.x.d[0],f64::INFINITY);
+        assert_eq!(tiny.x.d[1],f64::NEG_INFINITY);
+        assert!(tiny.x.d[2..].iter().chain(&tiny.y.d[2..]).all(|d| *d==0.0));
+        let regular=V3::new(Dual::var(3.0,Some(0)),Dual::var(-4.0,Some(1)),Dual::cst(2.0));
+        let n=regular.norm(); let u=regular.unit();
+        assert_eq!([u.x,u.y,u.z],[regular.x/n,regular.y/n,regular.z/n]);
+        let zero=V2::new(Dual::var(0.0,Some(0)),Dual::var(0.0,Some(1)));
+        let u=zero.unit(); assert_eq!([u.x,u.y],[zero.x,zero.y]);
+    }
+
+    #[test]
+    fn wide_quotient_preserves_finite_value_and_seed() {
+        for den in [1e-310, -1e-310, 1e-300, 1.5e308, -1.5e308] {
+            let mut a = Dual::var(den, None);
+            let mut b = Dual::var(den, None);
+            a.d[0] = den;
+            a.d[1] = den;
+            b.d[1] = den;
+            let q = a / b;
+            assert!((q.v - 1.0).abs() < 1e-14, "den={den:e}, q={q:?}");
+            assert!((q.d[0] - 1.0).abs() < 1e-14, "den={den:e}, q={q:?}");
+            if (1.0 / den).is_normal() {
+                // The established ordinary arithmetic path is bit-identical,
+                // including its final rounding of a cancelling derivative.
+                let inv = 1.0 / den;
+                let reference = den * inv;
+                assert_eq!(q.v.to_bits(), reference.to_bits());
+                assert_eq!(q.d[1].to_bits(), ((den - reference * den) * inv).to_bits());
+            } else {
+                assert_eq!(q.d[1], 0.0);
+            }
+            assert!(q.d[2..].iter().all(|d| *d == 0.0));
+            // A mathematically unrepresentable derivative remains infinite,
+            // without contaminating the other zero seed directions.
+            let q = Dual::var(den, Some(0)) / Dual::cst(den);
+            assert_eq!(q.d[0], 1.0 / den);
+            assert!(q.d[1..].iter().all(|d| *d == 0.0));
+        }
+    }
+
+    #[test]
+    fn wide_scale_vector_norm_values_and_gradients() {
+        for scale in [1e-310, 1e-250, 1e-164, 1.0, 1e160, 1e250] {
+            let a = V2::new(-3.0 * scale, 4.0 * scale).norm();
+            assert!((a / scale - 5.0).abs() < 1e-10, "scale={scale:e}, norm={a:e}");
+            let b = V2::new(Dual::var(-3.0 * scale, Some(0)), Dual::var(4.0 * scale, Some(1))).norm();
+            assert!((b.v / scale - 5.0).abs() < 1e-10);
+            assert!((b.d[0] + 0.6).abs() < 1e-10 && (b.d[1] - 0.8).abs() < 1e-10, "scale={scale:e}, norm={b:?}");
+            assert!(b.d[2..].iter().all(|d| *d == 0.0));
+
+            let n = V3::new(2.0 * scale, -3.0 * scale, 6.0 * scale).norm();
+            assert!((n / scale - 7.0).abs() < 1e-10);
+            let mut x = Dual::var(2.0 * scale, Some(0));
+            let mut y = Dual::var(-3.0 * scale, Some(1));
+            let z = Dual::var(6.0 * scale, Some(2));
+            x.d[3] = 3.0;
+            y.d[3] = 2.0;
+            let n = V3::new(x, y, z).norm();
+            assert!((n.v / scale - 7.0).abs() < 1e-10);
+            for (i, want) in [2.0 / 7.0, -3.0 / 7.0, 6.0 / 7.0, 0.0].into_iter().enumerate() {
+                assert!((n.d[i] - want).abs() < 1e-10, "scale={scale:e}, norm={n:?}");
+            }
+            assert!(n.d[4..].iter().all(|d| *d == 0.0));
+        }
+    }
+
+    #[test]
+    fn wide_scale_zero_and_unrepresentable_norm_conventions() {
+        let z = V2::new(Dual::var(0.0, Some(0)), Dual::var(0.0, Some(1))).norm();
+        assert_eq!(z.v, 0.0);
+        assert_eq!(z.d, [0.0; LANES]);
+        assert!(V2::new(f64::MAX, f64::MAX).norm().is_infinite());
+        assert!(V3::new(1.0, f64::NAN, 2.0).norm().is_nan());
+        assert!(V3::new(1.0, f64::INFINITY, 2.0).norm().is_infinite());
+    }
+
+    #[test]
+    fn atan2_derivatives_preserve_scale_and_quadrant() {
+        for scale in [1e-250, 1e-160, 1.0, 1e160, 1e250] {
+            for (x, y) in [(3.0_f64, 4.0_f64), (-3.0, 4.0), (3.0, -4.0), (-3.0, -4.0)] {
+                let a = Dual::var(y * scale, Some(0)).atan2(Dual::var(x * scale, Some(1)));
+                assert!((a.v - y.atan2(x)).abs() < 1e-14);
+                assert!((a.d[0] * scale - x / 25.0).abs() < 1e-14, "y derivative: scale={scale:e}, a={a:?}");
+                assert!((a.d[1] * scale + y / 25.0).abs() < 1e-14, "x derivative: scale={scale:e}, a={a:?}");
+                assert!(a.d[2..].iter().all(|d| *d == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn atan2_axis_and_origin_derivative_conventions() {
+        for scale in [1e-250, 1e250] {
+            let a = Dual::var(scale, Some(0)).atan2(Dual::var(0.0, Some(1)));
+            assert_eq!(a.d[0], 0.0);
+            assert!((a.d[1] * scale + 1.0).abs() < 1e-14);
+        }
+        let a = Dual::var(0.0, Some(0)).atan2(Dual::var(0.0, Some(1)));
+        assert_eq!(a.d, [0.0; LANES]);
+    }
+
+    #[test]
+    fn atan2_common_scale_direction_has_zero_derivative() {
+        for scale in [1e-250, 1e250] {
+            let mut y = Dual::var(4.0 * scale, None);
+            let mut x = Dual::var(3.0 * scale, None);
+            y.d[0] = 4.0;
+            x.d[0] = 3.0;
+            let a = y.atan2(x);
+            assert!(a.d[0].is_finite());
+            assert!((a.d[0] * scale).abs() < 1e-14);
+        }
+    }
 }

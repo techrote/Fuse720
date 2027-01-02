@@ -24,6 +24,8 @@
 #include "../mcp/LogNames.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "ModelMessages.hpp"
+#include "Fuse720CutScopeReview.hpp"
+#include "Fuse720WorkspacePreferences.hpp"
 #include "NoticeLevel.hpp"
 #include "NoticePlaces.hpp"
 #include "PanelTree.hpp"
@@ -346,6 +348,13 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   m_status->setObjectName(QStringLiteral("cut_targets_status"));
   m_status->setWordWrap(true);
   layout->addWidget(m_status);
+  if (fuse720::activeWorkspaceProfile() == fuse720::WorkspaceProfile::B) {
+    m_scopeReview = new QLabel;
+    m_scopeReview->setObjectName(QStringLiteral("fuse720_cut_scope_review"));
+    m_scopeReview->setWordWrap(true);
+    m_scopeReview->setTextFormat(Qt::PlainText);
+    layout->addWidget(m_scopeReview);
+  }
   m_tree = new QTreeWidget;
   panel::setCompactIndentation(m_tree, panel::Indent::Tree);
   m_tree->setObjectName(QStringLiteral("cut_targets_list"));
@@ -372,10 +381,14 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   buttons->addWidget(m_all);
   buttons->addWidget(m_none);
   layout->addLayout(buttons);
-  connect(m_all, &QPushButton::clicked, this, [this] { emit scopeChanged(selectCutTargets(m_scope, true)); });
-  connect(m_none, &QPushButton::clicked, this, [this] { emit scopeChanged(selectCutTargets(m_scope, false)); });
+  connect(m_all, &QPushButton::clicked, this, [this] {
+    if (m_current && m_scope == m_reportScope) { emit scopeChanged(selectCutTargets(m_scope, true)); }
+  });
+  connect(m_none, &QPushButton::clicked, this, [this] {
+    if (m_current && m_scope == m_reportScope) { emit scopeChanged(selectCutTargets(m_scope, false)); }
+  });
   connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
-    if (m_refreshing || !m_current) { return; }
+    if (m_refreshing || !m_current || m_scope != m_reportScope) { return; }
     const QJsonObject target = item->data(0, kTargetRole).toJsonObject();
     const QString body = item->data(0, kBodyRole).toString();
     const bool checked = item->checkState(0) != Qt::Unchecked;
@@ -396,7 +409,24 @@ CutTargetsPanel::CutTargetsPanel(QWidget* parent) : QWidget(parent) {
   rebuild();
 }
 
-void CutTargetsPanel::setScope(const QJsonObject& scope) { m_scope = scope; }
+void CutTargetsPanel::setScope(const QJsonObject& scope) {
+  m_scope = scope;
+  // A report's checked moving/component rows describe the scope for which
+  // it was accepted. Never use them to edit a different scope, even in the
+  // interval before the presenter sends an empty/computing preview.
+  if (m_current && m_scope != m_reportScope) {
+    markStale();
+    return;
+  }
+  updateScopeReview();
+}
+
+void CutTargetsPanel::updateScopeReview() {
+  if (m_scopeReview) {
+    m_scopeReview->setText(fuse720::cutScopeReview(fuse720::activeWorkspaceProfile(), m_scope, m_report,
+                                                m_current && m_scope == m_reportScope));
+  }
+}
 
 void CutTargetsPanel::setPreview(const QJsonObject& report) {
   if (report.isEmpty()) {
@@ -414,6 +444,7 @@ void CutTargetsPanel::setPreview(const QJsonObject& report) {
   clearHover();
   m_tree->setEnabled(true);
   m_report = report;
+  m_reportScope = m_scope;
   rebuild();
 }
 
@@ -458,6 +489,7 @@ void CutTargetsPanel::setComputing(bool computing) {
 
 void CutTargetsPanel::markStale() {
   m_current = false;
+  updateScopeReview();
   clearHover();
   m_tree->setEnabled(false);
   // A checkbox callback may still be on the model's stack. Retain its
@@ -613,6 +645,7 @@ void CutTargetsPanel::rebuild() {
           ? tr("No eligible components intersect the cut. Try Flip: the other direction cuts a component.")
       : rows.isEmpty() ? tr("No eligible components intersect the cut.") : tr("No components selected."));
   m_refreshing = false;
+  updateScopeReview();
   // Where each row is in the window once laid out, for UI tests (also in
   // the command panel's places, logged again when its page scrolls).
   QTimer::singleShot(0, this, [this] {
@@ -678,7 +711,8 @@ QStringList CutTargetsPanel::places() const {
 
 void CutTargetsPanel::highlight(const QModelIndex& index) {
   Selection items;
-  if (m_current && !m_refreshing && index.isValid()) {
+  const bool current = m_current && m_scope == m_reportScope && !m_refreshing && index.isValid();
+  if (current) {
     const QString occurrence = index.data(kTargetRole).toJsonObject().value(QStringLiteral("occurrence")).toString();
     for (const QJsonValue& value : index.data(kBodiesRole).toJsonArray()) {
       items.append({SelectKind::Body, value.toObject().value(QStringLiteral("body")).toString(), QString(), QString(), occurrence});
@@ -691,8 +725,7 @@ void CutTargetsPanel::highlight(const QModelIndex& index) {
   qDebug().noquote() << QStringLiteral("Cut target highlight: %1 item(s)").arg(items.size());
   setHighlighted(items);
   // Where its reason is about (mitcad#5895: a failed boolean's places).
-  setHoveredPlaces(m_current && !m_refreshing && index.isValid() ? index.data(kPlacesRole).toJsonArray()
-                                                                  : QJsonArray());
+  setHoveredPlaces(current ? index.data(kPlacesRole).toJsonArray() : QJsonArray());
 }
 
 void CutTargetsPanel::clearHover() {

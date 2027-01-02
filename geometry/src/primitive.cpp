@@ -5,15 +5,21 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <NCollection_List.hxx>
+#include <Precision.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Vec.hxx>
 
 #include "face_select.hpp"
@@ -55,6 +61,25 @@ std::string role(const TopoDS_Face& face, const Frame& frame, double bore_below)
     return "side2";
   }
   return "side3";
+}
+
+// OCCT's Boolean can merge two distinct close coaxial surfaces and return
+// no solid, even when an exact annular profile above the modelling tolerance
+// remains valid. Only use this construction after that particular refusal;
+// ordinary tubes retain the established Boolean's topology and names.
+TopoDS_Shape thin_tube(const gp_Ax2& axes, const PrimitiveSpec& spec) {
+  BRepBuilderAPI_MakeWire outer(BRepBuilderAPI_MakeEdge(gp_Circ(axes, spec.a)).Edge());
+  BRepBuilderAPI_MakeWire inner(BRepBuilderAPI_MakeEdge(gp_Circ(axes, spec.b)).Edge());
+  BRepBuilderAPI_MakeFace annulus(outer.Wire(), true);
+  annulus.Add(TopoDS::Wire(inner.Wire().Reversed()));
+  if (!annulus.IsDone()) {
+    throw std::runtime_error("the tube's annular profile could not be built");
+  }
+  BRepPrimAPI_MakePrism prism(annulus.Face(), gp_Vec(spec.frame.normal()) * spec.c, true, true);
+  if (!prism.IsDone() || prism.Shape().ShapeType() != TopAbs_SOLID) {
+    throw std::runtime_error("the tube's annular profile did not produce one solid");
+  }
+  return prism.Shape();
 }
 
 } // namespace
@@ -133,7 +158,11 @@ ShapePtr primitive(const PrimitiveSpec& spec) {
       }
       TopExp_Explorer solids(cut.Shape(), TopAbs_SOLID);
       if (!solids.More()) {
-        throw std::runtime_error("cutting the tube's bore left no solid");
+        if (spec.a - spec.b <= Precision::Confusion()) {
+          throw std::runtime_error("cutting the tube's bore left no solid");
+        }
+        solid = thin_tube(axes, spec);
+        break;
       }
       solid = solids.Current();
       solids.Next();

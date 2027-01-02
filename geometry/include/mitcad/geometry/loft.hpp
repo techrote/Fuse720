@@ -240,6 +240,17 @@ struct LoftSpec {
   // angles exactly where every rail crosses it along the normal (within
   // 5e-7 rad); a rail that does not is named in the refusal.
   std::vector<std::size_t> perpendicular_at;
+  // Opt-in strict hollow loft (Fuse720): one row per opening, one named
+  // segment of that opening in each sketch section, in section order.
+  // Every hole must be identified exactly once; the names must be unique
+  // within their section. No inferred pairing from hole loop order, size,
+  // or position. Supports two or more planar region sections, free ends
+  // and open solid lofts, ruled or smooth; no rails, centre line, face
+  // Keep Opening, or separate matching points in this first kernel slice.
+  // Cutters must stay inside the outer walls and neither touch nor overlap
+  // each other. Empty preserves the legacy loft behavior above; model and
+  // UI opt-in/persistence are a separate integration, not implied here.
+  std::vector<std::vector<std::string>> hollow_loop_matches;
 };
 
 ShapePtr loft(const LoftSpec& spec);

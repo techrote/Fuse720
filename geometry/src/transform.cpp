@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -75,8 +76,11 @@
 namespace mitcad::geometry {
 namespace {
 
-// Relative tolerance of the similarity check.
-constexpr double kSimilar = 1.0e-9;
+// Relative rounding allowance only. A similarity is used as an exact map,
+// and a rigid motion shares the source's area and volume. An engineering
+// tolerance here can erase explicit anisotropy/shear or cache a scaled
+// body's old measurements, especially at the scale of large assemblies.
+constexpr double kSimilar = 64.0 * std::numeric_limits<double>::epsilon();
 
 // True when `linear` is a rotation or a mirror times a uniform scale, which
 // gp_Trsf represents.

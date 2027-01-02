@@ -866,7 +866,7 @@ ShapePtr bridged(const HoleSpec& spec, int index, const gp_Ax1& at, double depth
 // How deep a hole To Next runs (mitcad#6526): `through` is the hole past
 // every body, `past` its depth. What it takes out of the bodies falls into
 // solids, one for each stretch of material along the axis; the hole ends
-// where the nearest of them does, halfway to the next one behind it (so that
+// in the first complete axial gap, halfway between the material on either side (so that
 // its flat end touches neither), or past every body where there is none.
 double depth_to_next(const std::vector<ShapePtr>& bodies, const gp_Ax1& at, const Shape& through, double past) {
   NCollection_List<TopoDS_Shape> arguments;
@@ -902,14 +902,17 @@ double depth_to_next(const std::vector<ShapePtr>& bodies, const gp_Ax1& at, cons
   if (stretches.empty()) {
     throw std::invalid_argument("To Next finds no material ahead of the hole");
   }
-  const double end = std::min_element(stretches.begin(), stretches.end())->second;
-  double next = std::numeric_limits<double>::infinity();
+  // Disjoint solids may overlap in axial projection: exiting just one
+  // of them is not yet clearance across the full drill footprint.
+  std::sort(stretches.begin(), stretches.end());
+  double end = stretches.front().second;
   for (const auto& [from, to] : stretches) {
-    if (to > end + kNear) {
-      next = std::min(next, std::max(from, end));
+    if (from > end + kNear) {
+      return end + (from - end) / 2.0;
     }
+    end = std::max(end, to);
   }
-  return std::isfinite(next) ? end + (next - end) / 2.0 : past;
+  return past;
 }
 
 } // namespace
@@ -918,7 +921,11 @@ ShapePtr hole_tool(const HoleSpec& spec) {
   if (spec.positions.empty()) {
     throw std::invalid_argument("the hole has no position");
   }
-  detail::require_positive("hole diameter", spec.diameter);
+  // A press fit's actual size lives solely in its active polygon/rib
+  // dimensions. The ordinary circular diameter is intentionally unused.
+  if (spec.press_fit == PressFit::None) {
+    detail::require_positive("hole diameter", spec.diameter);
+  }
   if (spec.extent == HoleExtent::Distance) {
     detail::require_positive("hole depth", spec.depth);
   }
@@ -965,7 +972,7 @@ ShapePtr hole_tool(const HoleSpec& spec) {
     }
   }
   // The widest radius of a round hole: its counterbore's or countersink's.
-  const double reach = std::max({spec.diameter, spec.counterbore_diameter, spec.countersink_diameter}) / 2.0;
+  const double reach = follow ? std::max({spec.diameter, spec.counterbore_diameter, spec.countersink_diameter}) / 2.0 : 0.0;
   return detail::run("hole", [&] {
     BRep_Builder builder;
     TopoDS_Compound compound;

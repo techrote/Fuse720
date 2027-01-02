@@ -1,0 +1,9 @@
+[
+ {"expect":{"bodies":1}},
+ {"expect":{"body":"F2.b0","volume":61037.905407809565,"faces":20}},
+ {"expect":{"feature":"F10","status":"suppressed"}},
+ {"expect":{"feature":"F11","status":"error","error_contains":"F10.b0"}},
+ {"expect":{"feature":"F12","status":"error","error_contains":"F10.b0"}},
+ {"expect":{"feature":"F13","status":"error","error_contains":"F10.b0"}},
+ {"expect":{"feature":"F14","status":"error","error_contains":"F10.b0"}}
+]

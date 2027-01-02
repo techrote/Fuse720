@@ -2809,7 +2809,7 @@ void note_tipped(std::vector<detail::SectionInBend>& sections, const NamedWire& 
 // `range` the swept part.
 ShapePtr tipped_sweep(const SweepSpec& spec, const std::vector<detail::SweepFace>& faces, const Spine& path,
                       double at, const Range& range, Attempt& attempt) {
-  if (!spec.rail.empty() || !spec.guide.empty() || spec.taper != 0.0 || spec.scale != 1.0) {
+  if (!spec.rail.empty() || !spec.rail2.empty() || !spec.guide.empty() || spec.taper != 0.0 || spec.scale != 1.0) {
     throw std::invalid_argument(
         "a sweep to a point takes no taper, end scale, guide rail or guide surfaces: the point sizes the profile");
   }
@@ -2853,6 +2853,11 @@ ShapePtr tipped_sweep(const SweepSpec& spec, const std::vector<detail::SweepFace
   if ((framed || spec.binormal) && spec.orientation == SweepOrientation::Parallel) {
     throw std::invalid_argument(
         "unsupported: a Frenet or auxiliary frame or a fixed binormal with parallel orientation");
+  }
+  if (framed && spec.binormal) {
+    throw std::invalid_argument(
+        "unsupported: a Frenet or auxiliary frame with twists, tapers, guide rails, guide surfaces, a fixed "
+        "binormal or parallel orientation");
   }
   const double tolerance = framed ? kFramedTolerance : kPipeTolerance;
   // The frame of a side, as the sweep's own (sweep() below); `spine` the

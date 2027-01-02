@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.22)
+project(Fuse720DependencyReportWitness LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(fuse720_dependency_report main.cpp)
+target_link_libraries(fuse720_dependency_report PRIVATE Qt6::Widgets)
+enable_testing()
+add_test(NAME fuse720_dependency_report COMMAND fuse720_dependency_report)
+set_tests_properties(fuse720_dependency_report PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

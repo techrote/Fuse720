@@ -150,7 +150,7 @@ FindDialog::FindDialog(QWidget* parent) : QDialog(parent) {
   m_show->setToolTip(tr("Shows the selected results, or all when none is selected, in one undo step"));
   m_hide = new QPushButton(tr("Hide"));
   m_hide->setToolTip(tr("Hides the selected results, or all when none is selected, in one undo step"));
-  m_appearance = new QPushButton(tr("Appearance…"));
+  m_appearance = new QPushButton(tr("Appearanceâ€¦"));
   m_appearance->setToolTip(tr("Edit Appearances with the bodies of the results as the targets"));
   m_select = new QPushButton(tr("Select"));
   m_select->setToolTip(tr("Makes the results the selection, for the commands that take one"));
@@ -174,25 +174,27 @@ FindDialog::FindDialog(QWidget* parent) : QDialog(parent) {
   m_timer->setSingleShot(true);
   m_timer->setInterval(150);
   TestSync::watch(m_timer);
-  connect(m_timer, &QTimer::timeout, this, [this] {
-    if (modelHeldFor(this)) {
-      m_timer->start(); // a property search reads the design (mitcad#6114)
-      return;
-    }
-    search();
-  });
-  connect(m_text, &QLineEdit::textChanged, m_timer, qOverload<>(&QTimer::start));
-  connect(m_components, &QCheckBox::toggled, m_timer, qOverload<>(&QTimer::start));
-  connect(m_bodies, &QCheckBox::toggled, m_timer, qOverload<>(&QTimer::start));
-  connect(m_visibility, qOverload<int>(&QComboBox::currentIndexChanged), m_timer, qOverload<>(&QTimer::start));
+  connect(m_timer, &QTimer::timeout, this, &FindDialog::search);
+  const auto changed = [this] {
+    markPending();
+    m_timer->start();
+  };
+  connect(m_text, &QLineEdit::textChanged, this, changed);
+  connect(m_components, &QCheckBox::toggled, this, changed);
+  connect(m_bodies, &QCheckBox::toggled, this, changed);
+  connect(m_visibility, qOverload<int>(&QComboBox::currentIndexChanged), this, changed);
 
   connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
     updateButtons();
-    if (!m_updating) {
+    if (!m_updating && !m_pending) {
       emit selectionPicked();
     }
   });
-  connect(m_table, &QTableView::doubleClicked, this, [this] { emit revealRequested(); });
+  connect(m_table, &QTableView::doubleClicked, this, [this] {
+    if (!m_pending) {
+      emit revealRequested();
+    }
+  });
   connect(m_show, &QPushButton::clicked, this, &FindDialog::showRequested);
   connect(m_hide, &QPushButton::clicked, this, &FindDialog::hideRequested);
   connect(m_appearance, &QPushButton::clicked, this, &FindDialog::appearanceRequested);
@@ -211,6 +213,7 @@ void FindDialog::setSnapshot(const DocumentSnapshot& snapshot) {
   }
   m_snapshot = snapshot;
   m_haveSnapshot = true;
+  markPending();
   if (isVisible()) {
     search();
   }
@@ -229,11 +232,23 @@ void FindDialog::focusSearch() {
   m_text->selectAll();
 }
 
+void FindDialog::markPending() {
+  ++m_searchRevision;
+  m_pending = true;
+  updateButtons();
+}
+
 void FindDialog::search() {
   m_timer->stop();
+  markPending();
   if (!m_haveSnapshot) {
     return;
   }
+  if (modelHeldFor(this)) {
+    m_timer->start(); // property reads must wait, including direct setText
+    return;
+  }
+  const quint64 revision = m_searchRevision;
   FindOptions options;
   options.text = m_text->text();
   options.components = m_components->isChecked();
@@ -249,11 +264,16 @@ void FindDialog::search() {
       qDebug().noquote() << QStringLiteral("Find in Design property search: %1").arg(logname::text(error));
     }
   }
+  // A property query may turn the event loop. Never publish its answer
+  // if a newer query or design snapshot arrived in the meantime.
+  if (revision != m_searchRevision) {
+    return;
+  }
   QVector<FindResult> found = findInDesign(m_snapshot, options);
 
   // The selection stays on the results that are still there.
   QSet<QString> keep;
-  for (const FindResult& result : selected()) {
+  for (const FindResult& result : selectedRows()) {
     keep.insert(result.key());
   }
   m_updating = true;
@@ -268,6 +288,7 @@ void FindDialog::search() {
     m_table->selectionModel()->select(again, QItemSelectionModel::ClearAndSelect);
   }
   m_updating = false;
+  m_pending = false;
   m_count->setText(countText());
   updateButtons();
   qDebug().noquote() << QStringLiteral("Find in Design found: %1").arg(countText());
@@ -286,6 +307,10 @@ QString FindDialog::countText() const {
 }
 
 QVector<FindResult> FindDialog::selected() const {
+  return m_pending ? QVector<FindResult>{} : selectedRows();
+}
+
+QVector<FindResult> FindDialog::selectedRows() const {
   QVector<FindResult> chosen;
   const QModelIndexList rows = m_table->selectionModel()->selectedRows();
   QVector<int> numbers;
@@ -301,13 +326,16 @@ QVector<FindResult> FindDialog::selected() const {
 }
 
 QVector<FindResult> FindDialog::targets() const {
+  if (m_pending) {
+    return {};
+  }
   const QVector<FindResult> chosen = selected();
   return chosen.isEmpty() ? m_model->results() : chosen;
 }
 
 bool FindDialog::current(FindResult* result) const {
   const QModelIndex index = m_table->currentIndex();
-  if (!index.isValid() || index.row() >= m_model->results().size()) {
+  if (m_pending || !index.isValid() || index.row() >= m_model->results().size()) {
     return false;
   }
   *result = m_model->results()[index.row()];
@@ -315,6 +343,14 @@ bool FindDialog::current(FindResult* result) const {
 }
 
 void FindDialog::updateButtons() {
+  m_table->setEnabled(!m_pending);
+  if (m_pending) {
+    for (QPushButton* button : {m_show, m_hide, m_appearance, m_select, m_all, m_none}) {
+      button->setEnabled(false);
+    }
+    m_count->setText(tr("Updating results…"));
+    return;
+  }
   const bool any = !m_model->results().isEmpty();
   for (QPushButton* button : {m_show, m_hide, m_appearance, m_select, m_all}) {
     button->setEnabled(any);

@@ -21,8 +21,9 @@ namespace mitcad::geometry {
 // path's) swept along `first_direction` crosses the surface of the chain
 // `second` swept along `second_direction`. Each chain is swept both ways
 // from where it lies, far enough to pass through the other chain wherever
-// it is (beyond the box of both). The crossing's pieces come as curves_of
-// gives an edge's curve, each once and in no particular order; a piece ends
+// it is (the required reach grows as the normals become nearly parallel).
+// The crossing's pieces come as curves_of gives an edge's curve, each once
+// and in no particular order; a piece ends
 // where a face of either surface ends (where two curves of a chain meet).
 // Empty when the surfaces do not cross. Throws for directions less than
 // 1e-9 radians apart (parallel either way), for chains whose curves do not
