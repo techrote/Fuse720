@@ -443,6 +443,15 @@ impl JointMotion {
             target: None,
         }
     }
+
+    // Only an exactly zero-width interval removes a physical direction.
+    // An endpoint of a positive-width interval still permits inward motion.
+    fn locked_value(&self) -> Option<f64> {
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) if lo == hi => Some(lo),
+            _ => None,
+        }
+    }
 }
 
 /// A joint: `frame_a = frame_b · M(values) · alignment`. Frames are given
@@ -861,8 +870,11 @@ impl Sets {
 enum Mode {
     /// Joints and targets.
     Solve,
-    /// Joints only (drags, degrees of freedom).
+    /// Joints only (drags and the original rank diagnostics).
     Joints,
+    /// Physical mobility: joints and exactly zero-width motion limits,
+    /// but no driving targets or one-sided active limits.
+    Mobility,
 }
 
 /// The unknowns of a run: each free body's six, then each joint's values.
@@ -2038,10 +2050,12 @@ impl RigidSystem {
                         m.max.unwrap_or(f64::INFINITY),
                     ));
                 }
-                if mode == Mode::Solve
-                    && !released[j][k]
-                    && let Some(value) = m.target
-                {
+                let fixed_value = match mode {
+                    Mode::Solve if !released[j][k] => m.target,
+                    Mode::Mobility => m.locked_value(),
+                    _ => None,
+                };
+                if let Some(value) = fixed_value {
                     blocks.push(Block {
                         joint: j,
                         target: Some(m.freedom),
@@ -2295,7 +2309,7 @@ impl RigidSystem {
             return unknowns;
         }
         let layout = part.layout();
-        let eqs = part.equations(&layout, &part.centres(), Mode::Joints);
+        let eqs = part.equations(&layout, &part.centres(), Mode::Mobility);
         #[cfg(test)]
         RANKED_ROWS.with(|r| r.set(r.get() + eqs.rows));
         let comp = eqs.component(layout.n, part.weights(&layout, scale));
@@ -2330,7 +2344,7 @@ impl RigidSystem {
     ) -> Option<(f64, Vec<f64>)> {
         let part = self.part_of(joints, free);
         let layout = part.layout();
-        let eqs = part.equations(&layout, &part.centres(), Mode::Joints);
+        let eqs = part.equations(&layout, &part.centres(), Mode::Mobility);
         #[cfg(test)]
         RANKED_ROWS.with(|r| r.set(r.get() + eqs.rows));
         let comp = eqs.component(layout.n, part.weights(&layout, scale));
@@ -3042,13 +3056,20 @@ impl RigidSystem {
         // A fixed-only frame can have a roundoff-only row even in the
         // complete system. When a gauge exists, use the same mobility
         // metric for the complete projection as for the held subqueries.
-        // Ordinary (nongauged) assembly analysis has no extra rank query.
-        let complete_joints: Vec<usize> = if held_all != 0 {
+        // A zero-width limit is a hard equality for physical mobility,
+        // not a driving target or an ordinary one-sided active bound.
+        // Its rank is separate from the original redundancy/conflict
+        // diagnostics. Ordinary ungauged, unlocked analysis has no extra rank.
+        let locked = self.joints.iter().any(|j| {
+            j.def.motions.iter().any(|m| m.locked_value().is_some())
+        });
+        let complete_mobility = held_all != 0 || locked;
+        let complete_joints: Vec<usize> = if complete_mobility {
             (0..self.joints.len()).collect()
         } else {
             Vec::new()
         };
-        let complete_free: Vec<usize> = if held_all != 0 {
+        let complete_free: Vec<usize> = if complete_mobility {
             self.bodies
                 .iter()
                 .enumerate()
@@ -3057,7 +3078,7 @@ impl RigidSystem {
         } else {
             Vec::new()
         };
-        let full_mobility = if held_all != 0 {
+        let full_mobility = if complete_mobility {
             self.freedom_of(&complete_joints, &complete_free, scale)
         } else {
             n - rank
