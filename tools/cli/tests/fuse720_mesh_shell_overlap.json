@@ -311,20 +311,29 @@
     }
   },
   {
-    "cmd": "add_feature",
-    "def": {
-      "type": "mesh_convert",
-      "body": "F16.b0",
-      "tolerance": 0.01,
-      "mode": "faceted"
+    "expect": {
+      "command": {
+        "cmd": "add_feature",
+        "def": {
+          "type": "mesh_convert",
+          "body": "F16.b0",
+          "tolerance": 0.01,
+          "mode": "faceted"
+        }
+      },
+      "error_contains": "shells of the mesh overlap"
     }
   },
   {
     "expect": {
-      "feature": "ConvertMesh4",
-      "status": "error",
-      "error_contains": "shells of the mesh overlap",
-      "bodies": 16
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "features": 16,
+        "bodies": 16,
+        "undo_depth": 16
+      }
     }
   },
   {
@@ -347,7 +356,8 @@
       "width": 10,
       "height": 10,
       "operation": "new_body"
-    }
+    },
+    "uid": "F18"
   },
   {
     "cmd": "add_feature",
@@ -362,7 +372,8 @@
       "width": 30,
       "height": 10,
       "operation": "new_body"
-    }
+    },
+    "uid": "F19"
   },
   {
     "cmd": "export",
@@ -384,20 +395,29 @@
     }
   },
   {
-    "cmd": "add_feature",
-    "def": {
-      "type": "mesh_convert",
-      "body": "F20.b0",
-      "tolerance": 0.01,
-      "mode": "faceted"
+    "expect": {
+      "command": {
+        "cmd": "add_feature",
+        "def": {
+          "type": "mesh_convert",
+          "body": "F20.b0",
+          "tolerance": 0.01,
+          "mode": "faceted"
+        }
+      },
+      "error_contains": "shells of the mesh overlap"
     }
   },
   {
     "expect": {
-      "feature": "ConvertMesh5",
-      "status": "error",
-      "error_contains": "shells of the mesh overlap",
-      "bodies": 19
+      "query": {
+        "query": "document"
+      },
+      "result": {
+        "features": 19,
+        "bodies": 19,
+        "undo_depth": 19
+      }
     }
   },
   {
@@ -405,6 +425,50 @@
       "body": "F20.b0",
       "faces": 1,
       "edges": 0
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "mesh_stats",
+        "body": "F16.b0"
+      },
+      "result": {
+        "closed": true
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "bodies"
+      },
+      "none": {
+        "uid": "F16.b0",
+        "visible": false
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "mesh_stats",
+        "body": "F20.b0"
+      },
+      "result": {
+        "closed": true
+      }
+    }
+  },
+  {
+    "expect": {
+      "query": {
+        "query": "bodies"
+      },
+      "none": {
+        "uid": "F20.b0",
+        "visible": false
+      }
     }
   }
 ]
