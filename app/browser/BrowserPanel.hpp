@@ -41,6 +41,10 @@ class BrowserTree;
 // as their new parent (mitcad#3194), where the model decides.
 enum class BrowserDrop { Onto, Before, After, Into };
 
+// An explicit Browser feature row is occurrence-qualified. An absent UID
+// uses the timeline's definition-wide behavior; an empty path is the root.
+using BrowserFeaturePlacements = QHash<QString, QSet<QString>>;
+
 // A row of the browser.
 struct BrowserNode {
   enum class Type {
@@ -479,7 +483,7 @@ public:
   // selected in the tree stay selected too, also a folder or the origin
   // that stands for no item: the user's own pick of rows.
   void showSelection(const Selection& items, const QStringList& features = {}, bool scroll = true,
-                     bool keepPicked = false);
+                     bool keepPicked = false, const BrowserFeaturePlacements& featurePlacements = {});
   // The owners of what is selected in the view (mitcad#1704): the rows of
   // these bodies, sketches and occurrences (Body, Sketch and Component
   // items, by uid and occurrence path; a sketch's rows in every occurrence

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "BrowserPanel.hpp"
+#include "BrowserFeaturePlacements.hpp"
 #include "BrowserRows.hpp"
 // The design policy's badge on component rows (mitcad#4042).
 #include "BrowserPolicy.hpp"
@@ -9591,7 +9592,7 @@ int BrowserPanel::topBarHeight() const {
 }
 
 void BrowserPanel::showSelection(const Selection& items, const QStringList& features, bool scroll,
-                                 bool keepPicked) {
+                                 bool keepPicked, const BrowserFeaturePlacements& featurePlacements) {
   // Each item's key and its last place in the selection (the rank below:
   // looked up, not searched for each selected row, mitcad#1631).
   QHash<QString, int> keys;
@@ -9601,7 +9602,13 @@ void BrowserPanel::showSelection(const Selection& items, const QStringList& feat
   const QSet<QString> picked(features.cbegin(), features.cend());
   // The selection Collapse All left (rows folded away): shown again by a
   // refresh, it must not scroll to its rows, which would open their parents.
-  QSet<QString> selection = picked;
+  QSet<QString> selection;
+  for (const QString& uid : picked) {
+    const auto scope = featurePlacements.constFind(uid);
+    if (scope == featurePlacements.cend()) selection.insert(uid);
+    else for (const QString& path : scope.value())
+      selection.insert(browserFeaturePlacementKey(featurePlacements, uid, path));
+  }
   for (auto known = keys.cbegin(); known != keys.cend(); ++known) {
     selection.insert(known.key());
   }
@@ -9626,8 +9633,10 @@ void BrowserPanel::showSelection(const Selection& items, const QStringList& feat
     const BrowserNode node = nodeOf(*it);
     const SelectionItem item = node.item();
     const bool feature = node.type == BrowserNode::Type::Feature;
-    const QString key = feature ? node.uid : item.isValid() ? itemKey(item) : QString();
-    const bool on = (feature ? picked.contains(node.uid) : item.isValid() && keys.contains(key)) ||
+    const QString key = feature ? browserFeaturePlacementKey(featurePlacements, node.uid, node.occurrence)
+                                : item.isValid() ? itemKey(item) : QString();
+    const bool on = (feature ? picked.contains(node.uid) && browserFeaturePlacementMatches(featurePlacements, node.uid, node.occurrence)
+                             : item.isValid() && keys.contains(key)) ||
                     (keepPicked && (*it)->isSelected());
     // Only the rows that change: each call is a change of the tree's
     // selection model.

@@ -1,0 +1,1 @@
+[{"expect":{"query":{"query":"selection_sets"},"result":[{"name":"SelectionSet1","members":[{"kind":"feature","feature":"F2","occurrence":"O1","exists":true},{"kind":"body","body":"F2.b0","occurrence":"O2","exists":true}]}]}}]
